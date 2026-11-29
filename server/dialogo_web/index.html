@@ -99,8 +99,7 @@
         <audio id="player" controls style="display:none"></audio>
         <textarea id="srt" readonly placeholder="A legenda aparece aqui."></textarea>
         <div class="row">
-          <a class="b" id="baixarAudio" style="display:none"><button class="b p" type="button">Baixar áudio (.wav)</button></a>
-          <button class="b" id="baixarSrt" disabled>Baixar .srt</button>
+          <button class="b p" id="abrirPasta" type="button" disabled>Abrir pasta</button>
           <button class="b" id="copiar" disabled>Copiar legenda</button>
         </div>
       </section>
@@ -136,8 +135,8 @@
     "Mostrar o nome de quem fala na legenda":"Show speaker name in subtitles",
     "Gerar diálogo":"Generate dialogue",
     "Resultado":"Result",
-    "Baixar áudio (.wav)":"Download audio (.wav)",
-    "Baixar .srt":"Download .srt",
+    "Abrir pasta":"Open folder","Salvo na pasta de narrações:":"Saved to the narrations folder:",
+    "Não foi possível abrir a pasta.":"Could not open the folder.",
     "Copiar legenda":"Copy subtitles",
     "Natural":"Natural","Animado":"Excited","Sério":"Serious","Sussurro":"Whisper","Calmo":"Calm","Dramático":"Dramatic","Bravo":"Angry","Triste":"Sad","Alegre":"Cheerful",
     "Escreva o roteiro.":"Enter the script.","O roteiro excede o limite de 2.000 linhas.":"The script exceeds the 2,000-line limit.",
@@ -294,8 +293,8 @@
   function parar() { clearInterval(relogio); $("prog").style.display = "none"; $("gerar").disabled = false; $("gerar").textContent = "Gerar diálogo"; }
 
   async function gerar() {
-    $("erros").innerHTML = ""; $("info").textContent = ""; $("srt").value = ""; $("player").style.display = "none"; $("baixarAudio").style.display = "none";
-    $("baixarSrt").disabled = $("copiar").disabled = true;
+    $("erros").innerHTML = ""; $("info").textContent = ""; $("srt").value = ""; $("player").style.display = "none";
+    $("abrirPasta").disabled = $("copiar").disabled = true;
     if (!$("roteiro").value.trim()) { mostrarErro(UI_LANG==="en"?"Enter the script.":"Escreva o roteiro."); return; }
     if ($("roteiro").value.split(/\r?\n/).length > 2000) { mostrarErro(UI_LANG==="en"?"The script exceeds the 2,000-line limit.":"O roteiro excede o limite de 2.000 linhas."); return; }
     if (!narrador.voz) { mostrarErro(UI_LANG==="en"?"Choose the Narrator voice.":"Escolha a voz do Narrador."); return; }
@@ -324,15 +323,18 @@
 
   function mostrar(s) {
     $("player").src = s.audio; $("player").style.display = "block";
-    $("baixarAudio").href = s.audio; $("baixarAudio").download = "dialogo.wav"; $("baixarAudio").style.display = "inline-block";
-    $("srt").value = s.srt; $("baixarSrt").disabled = $("copiar").disabled = false;
-    $("info").textContent = s.falas.length + " falas • " + mmss(s.duracao);
+    // O áudio e a legenda já foram gravados na pasta de narrações (SHARED na biblioteca).
+    $("srt").value = s.srt; $("abrirPasta").disabled = $("copiar").disabled = false;
+    $("info").textContent = s.falas.length + " falas • " + mmss(s.duracao) +
+      (s.arquivo ? " • " + T("Salvo na pasta de narrações:") + " " + s.arquivo : "");
   }
 
   $("gerar").onclick = gerar;
-  $("baixarSrt").onclick = function () {
-    var a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([$("srt").value], { type: "text/plain;charset=utf-8" }));
-    a.download = "dialogo.srt"; document.body.appendChild(a); a.click(); a.remove();
+  $("abrirPasta").onclick = async function () {
+    try {
+      var r = await fetch("/api/pastas/abrir", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tipo: "dialogo" }) });
+      if (!r.ok) throw new Error(String(r.status));
+    } catch (e) { mostrarErro(T("Não foi possível abrir a pasta.")); }
   };
   $("copiar").onclick = async function () {
     try { await navigator.clipboard.writeText($("srt").value); } catch (e) { $("srt").select(); document.execCommand("copy"); }

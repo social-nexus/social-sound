@@ -80,7 +80,9 @@ Para **trocar de SSD** depois, feche as duas ferramentas e execute `configurar_a
 ├── LLM\                    compartilhado (GGUF Qwen/Gemma e importados)
 ├── Narradores\Supertonic3\ Social Sound
 ├── Social-Sound\MARK\      Social Sound (acentos da aba Roteiro)
-└── ACE-Step\               Social Music Beat
+├── ACE-Step\               Social Music Beat
+├── Runtimes\llama.cpp\     compartilhado (motor da IA local, baixado uma vez para as duas ferramentas)
+└── SHARED\SOCIAL SOUND\NARRACOES\   narrações prontas: Narracao\, Fila\ e Dialogo\ (WAV + SRT)
 ```
 
 - Se o SSD da biblioteca não estiver conectado, o instalador e o inicializador avisam e param. Eles nunca baixam uma cópia no disco do Windows por conta própria.

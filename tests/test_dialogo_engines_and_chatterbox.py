@@ -68,7 +68,7 @@ def test_dialogue_with_optional_engine_sends_each_character_voice_and_joins_in_o
     assert [p.get("reference_audio", "")[-7:] for p in run["parts"]] == ["", "", "Ana.wav", "uno.wav"]
     assert run["parts"][0]["mode"] == "auto" and run["parts"][2]["mode"] == "clone"
     assert all("texto" not in p for p in run["parts"])
-    audio, sr = sf.read(str(ctx["saidas"] / f"{jid}.wav"))
+    audio, sr = sf.read(str(ctx["saidas"] / job["arquivo"]))
     # 1+2+3+4 trechos de 0,1 s mais 0,5 s entre Narrador e Ana e 0,8 s antes do bloco do Bruno
     assert sr == 24000 and abs(len(audio) / sr - (1.0 + 0.5 + 0.8)) < 0.01
     assert "Ana: Olá" in job["srt"] and "Bruno: Oi" in job["srt"]
@@ -159,5 +159,5 @@ def test_narration_tab_has_engine_selector_and_tts_accepts_engine():
     assert "narracao-motor" in built  # a interface compilada está atualizada
     server = (ROOT / "server" / "server.py").read_text(encoding="utf-8")
     assert 'engine: str = Form("voxcpm2")' in server
-    assert "return JSONResponse(tts_outro_motor(text, voice, engine, max_chars, para_pause))" in server
+    assert "return entregar(tts_outro_motor(text, voice, engine, max_chars, para_pause))" in server
     assert "dialogo._trabalho_externo(ctx" in server and "app.include_router(dialogo.criar_router(DIALOGO_CTX))" in server

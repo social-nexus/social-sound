@@ -270,7 +270,9 @@ def _trabalho_voxcpm(ctx, jid, falas, narrador, personagens, opts):
 def _gravar(ctx, jid, n, sr, saida, cues, info):
     duracao = len(saida) / sr
     srt = montar_srt([{"texto": c["text"]} for c in cues], [c["start"] for c in cues], [c["end"] for c in cues], duracao)
-    caminho = ctx["saidas"] / f"{jid}.wav"
+    # Nome legível (dialogo-2026-11-29_17-05-12.wav), sem sobrescrever; a legenda vai junto, com o mesmo nome.
+    import saidas
+    caminho = saidas.caminho_livre(Path(ctx["saidas"]), saidas.nome_arquivo("dialogo"), ".wav")
     temp_audio = caminho.with_name(f".{jid}.{uuid.uuid4().hex}.tmp.wav")
     try:
         sf.write(str(temp_audio), saida, sr, subtype="PCM_16")
@@ -280,7 +282,9 @@ def _gravar(ctx, jid, n, sr, saida, cues, info):
         os.replace(temp_audio, caminho)
     finally:
         temp_audio.unlink(missing_ok=True)
-    _job_update(jid, status="pronto", atual=n, total=n, msg="Pronto.", audio=f"/saidas/{jid}.wav", srt=srt, falas=info, duracao=round(duracao, 1))
+    caminho.with_suffix(".srt").write_text(srt, encoding="utf-8")
+    _job_update(jid, status="pronto", atual=n, total=n, msg="Pronto.", audio=f"/saidas/{caminho.name}", srt=srt,
+                falas=info, duracao=round(duracao, 1), arquivo=caminho.name, pasta=str(ctx["saidas"]))
 
 
 def limpar_antigas(pasta, dias=14):
@@ -296,7 +300,10 @@ def limpar_antigas(pasta, dias=14):
 def criar_router(ctx):
     """ctx: funções e objetos do servidor de voz (modelo, vozes, pausas, legendas), para não duplicar o modelo."""
     router = APIRouter()
-    limpar_antigas(ctx["saidas"])
+    import saidas
+    # Na pasta da pessoa (SHARED) nada é apagado; a limpeza de 14 dias vale só para a pasta temporária antiga.
+    if not saidas.pasta_do_usuario(ctx["saidas"]):
+        limpar_antigas(ctx["saidas"])
 
     @router.post("/api/dialogo/detectar")
     def rota_detectar(dados: dict):

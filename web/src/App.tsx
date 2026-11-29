@@ -37,7 +37,7 @@ import {
 const API = "http://localhost:8000";
 const UI_LANG = new URLSearchParams(window.location.search).get("lang") === "en" ? "en" : "pt-BR";
 const EN = {
-"Carregando vozes...":"Loading voices...","Motor de voz":"Voice engine","Para usar outros motores, instale-os na aba Motores de Voz.":"To use other engines, install them in the Voice Engines tab.","O tom e o estilo extra só funcionam no VoxCPM2.":"Tone and extra style work only with VoxCPM2.","Voz própria do Chatterbox":"Chatterbox built-in voice","Voz predefinida":"Preset voice","Nenhuma voz serve para este motor. Salve uma voz com transcrição no Estúdio de Voz.":"No voice works with this engine. Save a voice with a transcript in the Voice Studio.","(não comercial)":"(non-commercial)","Aguardando o servidor":"Waiting for server",
+"Carregando vozes...":"Loading voices...","ABRIR PASTA":"OPEN FOLDER","Salva na pasta de narrações":"Saved to the narrations folder","Salvo na pasta de narrações:":"Saved to the narrations folder:","Não foi possível abrir a pasta.":"Could not open the folder.","Motor de voz":"Voice engine","Para usar outros motores, instale-os na aba Motores de Voz.":"To use other engines, install them in the Voice Engines tab.","O tom e o estilo extra só funcionam no VoxCPM2.":"Tone and extra style work only with VoxCPM2.","Voz própria do Chatterbox":"Chatterbox built-in voice","Voz predefinida":"Preset voice","Nenhuma voz serve para este motor. Salve uma voz com transcrição no Estúdio de Voz.":"No voice works with this engine. Save a voice with a transcript in the Voice Studio.","(não comercial)":"(non-commercial)","Aguardando o servidor":"Waiting for server",
 "Natural":"Natural","Animado":"Excited","Sério":"Serious","Sussurro":"Whisper","Calmo":"Calm","Dramático":"Dramatic","Business":"Business","Anunciante":"Announcer","História":"Storytelling","Urgente":"Urgent","Épico":"Epic",
 "Pausa Curta":"Short pause","Pausa 1s":"1-second pause","Pausa Longa":"Long pause",
 "Narração e clonagem de voz":"Narration & voice cloning","Escreva ou carregue um TXT/SRT, escolha a voz e o tom e gere o áudio já com a legenda.":"Write or load a TXT/SRT, choose a voice and tone, and generate audio with subtitles.",
@@ -436,7 +436,9 @@ const App = () => {
       }
     }
   };
-  const apiRequest = async (inputText, voiceId, style) => {
+  // save=true: o servidor grava o WAV (e o SRT) na pasta de narrações (SHARED na biblioteca),
+  // em vez de o navegador baixar para Downloads. As amostras de voz não são gravadas.
+  const apiRequest = async (inputText, voiceId, style, save = false) => {
     const form = new FormData();
     form.append("text", inputText);
     form.append("voice", voiceId || "");
@@ -444,6 +446,11 @@ const App = () => {
     form.append("srt_chars", String(srtChars));
     form.append("para_pause", String(paraPause));
     form.append("engine", engine);
+    if (save) {
+      form.append("salvar", "1");
+      form.append("legenda", makeSrt ? "1" : "0");
+      form.append("rotulo", selectedVoice.label || selectedVoice.id || "");
+    }
     const response = await fetch(`${API}/tts`, { method: "POST", body: form });
     if (!response.ok) throw new Error(`Status ${response.status}: ${(await response.text()).slice(0, 200)}`);
     const data = await response.json();
@@ -451,8 +458,19 @@ const App = () => {
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
     const url = URL.createObjectURL(new Blob([bytes], { type: "audio/wav" }));
-    SEGMENTS.set(url, { cues: data.cues, duration: data.duration });
+    SEGMENTS.set(url, { cues: data.cues, duration: data.duration, arquivo: data.arquivo, pasta: data.pasta });
     return url;
+  };
+
+  const openFolder = async (tipo) => {
+    try {
+      const response = await fetch(`${API}/api/pastas/abrir`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tipo }),
+      });
+      if (!response.ok) throw new Error(String(response.status));
+    } catch (e) {
+      setError(T("Não foi possível abrir a pasta."));
+    }
   };
 
   const generateSingle = async () => {
@@ -481,7 +499,7 @@ const App = () => {
     setAudioUrl(null);
 
     try {
-      const url = await apiRequest(text, selectedVoice.id, buildStyle());
+      const url = await apiRequest(text, selectedVoice.id, buildStyle(), true);
       setAudioUrl(url);
     } catch (err) {
       setError("Erro na geração: " + (err.message || "verifique se o servidor de voz está rodando."));
@@ -537,11 +555,8 @@ const App = () => {
         setBatchQueue(prev => prev.map(item => item.id === queueItem.id ? { ...item, status: 'processing' } : item));
 
         try {
-          const url = await apiRequest(queueItem.content, selectedVoice.id, buildStyle());
-          const filename = `socialsound-${selectedVoice.label || selectedVoice.id}-${queueItem.name}.wav`;
-
-          triggerDownload(url, filename);
-          if (makeSrt && SEGMENTS.get(url)) downloadSrt(buildSrt(SEGMENTS.get(url).cues), filename.slice(0, -4) + ".srt");
+          // O servidor já grava cada parte (e a legenda) na pasta de narrações.
+          const url = await apiRequest(queueItem.content, selectedVoice.id, buildStyle(), true);
           setBatchQueue(prev => prev.map(item => item.id === queueItem.id ? { ...item, status: 'done', url } : item));
         } catch (err) {
           console.error(err);
@@ -591,7 +606,7 @@ const App = () => {
                  </div>
              )}
             <div className="bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-tighter">
-              Download Automático
+              {T("Salva na pasta de narrações")}
             </div>
           </div>
         </div>
@@ -765,21 +780,19 @@ const App = () => {
                 <div className="flex-1 w-full bg-nx-bg p-2 rounded-2xl">
                   <audio controls src={audioUrl} className="w-full h-10" />
                 </div>
-                <button 
-                  onClick={() => triggerDownload(audioUrl, `narracao-${selectedVoice.label || selectedVoice.id}.wav`)}
+                <button
+                  onClick={() => openFolder("narracao")}
                   className="w-full sm:w-auto flex items-center justify-center gap-2 px-8 py-4 bg-nx-blue text-white rounded-2xl font-bold hover:bg-nx-blue-dark transition-all shrink-0 shadow-lg"
                 >
-                  <Download size={18} /> {T("BAIXAR")}
+                  <Files size={18} /> {T("ABRIR PASTA")}
                 </button>
-                {makeSrt && SEGMENTS.get(audioUrl) && (
-                  <button
-                    onClick={() => downloadSrt(buildSrt(SEGMENTS.get(audioUrl).cues), `narracao-${selectedVoice.label || selectedVoice.id}.srt`)}
-                    className="w-full sm:w-auto flex items-center justify-center gap-2 px-8 py-4 bg-nx-purple text-white rounded-2xl font-bold hover:bg-nx-purple-dark transition-all shrink-0 shadow-lg"
-                  >
-                    <Download size={18} /> {T("BAIXAR SRT")}
-                  </button>
-                )}
               </div>
+              {SEGMENTS.get(audioUrl)?.arquivo && (
+                <p className="mt-3 text-xs text-nx-muted break-all">
+                  {T("Salvo na pasta de narrações:")} <b className="text-nx-text">{SEGMENTS.get(audioUrl).arquivo}</b>
+                  {SEGMENTS.get(audioUrl).pasta ? <span> — {SEGMENTS.get(audioUrl).pasta}</span> : null}
+                </p>
+              )}
             </div>
           )}
         </section>

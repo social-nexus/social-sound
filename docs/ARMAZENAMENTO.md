@@ -1,9 +1,9 @@
 # Biblioteca de modelos Social Nexus — especificação comum
 
-Versão da especificação: **2** · Gerenciador: `helper/storage_manager.ps1` **2.1.1**
+Versão da especificação: **3** · Gerenciador: `helper/storage_manager.ps1` **2.2.0** · Motor compartilhado: `runtime_compartilhado.py` (Social Sound: `server/`; Social Music Beat: `helper/`)
 
 Este documento vale para **Social Sound** e **Social Music Beat**. Os dois repositórios devem ter
-uma cópia idêntica deste arquivo e do `helper/storage_manager.ps1`. Qualquer mudança é feita
+uma cópia idêntica deste arquivo, do `helper/storage_manager.ps1` e do `runtime_compartilhado.py`. Qualquer mudança é feita
 primeiro em um repositório e copiada sem alterações para o outro, subindo a versão nos dois.
 
 ## Objetivo
@@ -35,13 +35,22 @@ primeiro em um repositório e copiada sem alterações para o outro, subindo a v
 ├── Narradores\Supertonic3\  Social Sound
 ├── Social-Sound\MARK\       Social Sound   (modelo de acentos da aba Roteiro)
 ├── ACE-Step\                Social Music Beat (via junction NTFS no caminho original do ACE-Step)
-└── Cache\pip\               COMPARTILHADO  pacotes baixados pelo pip ao instalar motores (pode ser apagado)
+├── Runtimes\llama.cpp\<variante>\  COMPARTILHADO  motor da IA local (win-cpu-x64, win-cuda124-x64...)
+├── Cache\pip\               COMPARTILHADO  pacotes baixados pelo pip ao instalar motores (pode ser apagado)
+└── SHARED\                   ARQUIVOS PRONTOS (da pessoa; nunca apagados automaticamente)
+    ├── SOCIAL SOUND\NARRACOES\      Narracao\, Fila\<id>\ e Dialogo\ (WAV + SRT)
+    └── SOCIAL MUSIC BEAT\MUSICAS\   músicas, faixas separadas, legendas e biblioteca.json
 ```
 
 Regras para novas pastas:
 - Modelo que as duas ferramentas podem usar → pasta compartilhada com o nome do formato (`HuggingFace`, `Torch`, `LLM`).
 - Modelo exclusivo de uma ferramenta → `<raiz>\<Ferramenta>\<Modelo>` (ex.: `Social-Sound\MARK`).
 - Os IDs do catálogo GGUF e o layout `LLM\<id>\<arquivo>.gguf` + `model.json` precisam continuar iguais nas duas ferramentas.
+- O que a ferramenta **produz** (narrações, músicas) vai para `SHARED\<FERRAMENTA>\<TIPO>`, como a pasta
+  de saída do ComfyUI, em vez da pasta Downloads do navegador. O botão "Abrir pasta" abre esse lugar.
+- Motor llama.cpp: as duas ferramentas usam a mesma versão (catálogo `b12359`). Quem abre o motor grava
+  `Runtimes\llama.cpp\.em-uso-<app>-<variante>.json` com o PID; desinstalar ou reinstalar uma variante aberta
+  na outra ferramenta é recusado. No Windows a pasta é renomeada antes de apagar, então nada fica pela metade.
 
 ## Variáveis que o `config.bat` / `config.sh` de cada ferramenta define
 
@@ -56,6 +65,15 @@ Com biblioteca configurada:
 | `SUPERTONIC_CACHE_DIR` (Social Sound) | `<raiz>\Narradores\Supertonic3` |
 | MARK (Social Sound, calculado em Python) | `<raiz>\Social-Sound\MARK` |
 | `PIP_CACHE_DIR` | `<raiz>\Cache\pip` |
+| Motor llama.cpp (calculado em Python a partir de `SOCIAL_NEXUS_MODELS_DIR`) | `<raiz>\Runtimes\llama.cpp` |
+| Narrações do Social Sound (calculado em Python) | `<raiz>\SHARED\SOCIAL SOUND\NARRACOES` |
+| Músicas do Social Music Beat (calculado em Python) | `<raiz>\SHARED\SOCIAL MUSIC BEAT\MUSICAS` |
+
+Mudança para a versão 3 da especificação: na primeira vez que cada ferramenta abre com a biblioteca, ela
+traz o que estava fora (motor em `%LOCALAPPDATA%\<Ferramenta>\runtime`, narrações em
+`%LOCALAPPDATA%\SocialSound\narracoes` e `server\saidas`, músicas em `helper\musicas`) copiando para um
+nome temporário, publicando com uma troca e só então apagando a origem. O gerenciador 2.2.0 faz o mesmo
+com os motores quando roda pelo instalador ou pelo `configurar_armazenamento.bat`.
 
 Sem biblioteca (instalação antiga que ainda não passou pelo instalador novo): as ferramentas usam
 os caches padrão do sistema (`%USERPROFILE%\.cache\huggingface`, `%USERPROFILE%\.cache\torch`),

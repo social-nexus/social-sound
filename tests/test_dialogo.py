@@ -115,8 +115,10 @@ def test_dialogue_worker_updates_progress_and_finishes_job(tmp_path, monkeypatch
         "pausa_falas": 0.5, "para_pause": 0.8, "max_chars": 42, "nome_na_legenda": True,
     })
     assert dialogo.JOBS[jid]["status"] == "pronto"
-    assert dialogo.JOBS[jid]["audio"] == f"/saidas/{jid}.wav"
-    assert (outputs / f"{jid}.wav").is_file()
+    # Nome legível e legenda gravada junto, na pasta de saída do Diálogo.
+    arquivo = dialogo.JOBS[jid]["arquivo"]
+    assert arquivo.startswith("dialogo-") and dialogo.JOBS[jid]["audio"] == f"/saidas/{arquivo}"
+    assert (outputs / arquivo).is_file() and (outputs / arquivo).with_suffix(".srt").is_file()
     assert not list(outputs.glob(f".{jid}.*.tmp.wav"))
     assert "Carregando o modelo" not in dialogo.JOBS[jid]["msg"]
     dialogo.JOBS.pop(jid, None)

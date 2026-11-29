@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 import torch
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from security_config import LOCAL_HOSTS, LOCAL_ORIGINS, LOCAL_ORIGIN_BYTES
@@ -16,8 +16,10 @@ VOICES_DIR = BASE / "voices"
 PRESETS_DIR = VOICES_DIR / "_padrao"
 VOICES_DIR.mkdir(exist_ok=True)
 PRESETS_DIR.mkdir(exist_ok=True)
-SAIDAS = BASE / "saidas"  # áudios gerados na aba Diálogo
-SAIDAS.mkdir(exist_ok=True)
+import saidas  # noqa: E402  pastas das narrações prontas (SHARED na biblioteca)
+# Áudios da aba Diálogo: <biblioteca>/SHARED/SOCIAL SOUND/NARRACOES/Dialogo (ou server/saidas sem biblioteca).
+SAIDAS = saidas.dialogo_dir(BASE)
+SAIDAS.mkdir(parents=True, exist_ok=True)
 EXTS = {".wav", ".mp3", ".flac", ".ogg", ".m4a"}
 
 CFG = float(os.environ.get("CFG", "2.0"))
@@ -550,12 +552,15 @@ def make_cues(text, start, end, max_chars):
 
 @app.post("/tts")
 def tts(text: str = Form(...), voice: str = Form(""), style: str = Form(""), srt_chars: int = Form(42), para_pause: float = Form(0.8),
-        engine: str = Form("voxcpm2")):
+        engine: str = Form("voxcpm2"), salvar: str = Form("0"), legenda: str = Form("1"), rotulo: str = Form("")):
     kind, _, key = (voice or f"preset:{PRESETS[0]['id']}").partition(":")
     max_chars = max(15, min(srt_chars, 120))
     para_pause = max(0.0, min(para_pause, 5.0))
+    # salvar=1: a interface pediu para gravar na pasta de narrações (amostras de voz não pedem).
+    entregar = lambda dados: JSONResponse(  # noqa: E731
+        salvar_narracao(dados, rotulo or key, legenda == "1") if salvar == "1" else dados)
     if engine != "voxcpm2":
-        return JSONResponse(tts_outro_motor(text, voice, engine, max_chars, para_pause))
+        return entregar(tts_outro_motor(text, voice, engine, max_chars, para_pause))
     with ENGINE_INFERENCE_LOCK, _lock:
         def job(model):
             ref, transcript = None, None
@@ -589,7 +594,43 @@ def tts(text: str = Form(...), voice: str = Form(""), style: str = Form(""), srt
             return dict(audio=base64.b64encode(buf.getvalue()).decode("ascii"), cues=cues, duration=round(len(out) / sr, 3))
 
         data = run(job)
-    return JSONResponse(data)
+    return entregar(data)
+
+
+from ia_local import ROOT as SOCIAL_SOUND_DATA_ROOT  # noqa: E402
+NARRACAO_DIR = saidas.narracao_dir(SOCIAL_SOUND_DATA_ROOT)
+
+
+def salvar_narracao(dados: dict, rotulo: str, com_legenda: bool) -> dict:
+    """Grava o WAV (e o SRT) na pasta de narrações em vez de depender do Downloads do navegador."""
+    from legenda import montar_srt
+    base = saidas.nome_arquivo("narracao", rotulo)
+    audio_path = saidas.caminho_livre(NARRACAO_DIR, base, ".wav")
+    audio_path.write_bytes(base64.b64decode(dados["audio"]))
+    resposta = dict(dados, pasta=str(NARRACAO_DIR), arquivo=audio_path.name)
+    cues = dados.get("cues") or []
+    if com_legenda and cues:
+        srt = montar_srt([{"texto": c["text"]} for c in cues], [c["start"] for c in cues],
+                         [c["end"] for c in cues], dados.get("duration"))
+        srt_path = audio_path.with_suffix(".srt")
+        srt_path.write_text(srt, encoding="utf-8")
+        resposta["arquivo_srt"] = srt_path.name
+    return resposta
+
+
+PASTAS_ABRIVEIS = {}  # preenchido depois que a Fila e o Diálogo definem as pastas
+
+
+@app.post("/api/pastas/abrir")
+def abrir_pasta_saida(dados: dict, request: Request):
+    """Abre no Explorer uma das pastas fixas de saída (nunca um caminho enviado pela página)."""
+    from ia_local import _guard_local_request
+    _guard_local_request(request)
+    pasta = PASTAS_ABRIVEIS.get(str(dados.get("tipo", "")))
+    if pasta is None:
+        raise HTTPException(400, "Pasta desconhecida.")
+    saidas.abrir_pasta(pasta)
+    return {"ok": True, "pasta": str(pasta)}
 
 
 def tts_outro_motor(text, voice, engine, max_chars, para_pause):
@@ -626,11 +667,29 @@ app.include_router(ia_local_router)
 from ia_local import ROOT as SOCIAL_SOUND_DATA_ROOT  # noqa: E402
 from narration_api import create_narration_router  # noqa: E402
 
+# Narrações da Fila: <biblioteca>/SHARED/SOCIAL SOUND/NARRACOES/Fila (ou a pasta de dados, sem biblioteca).
+FILA_DIR = saidas.fila_dir(SOCIAL_SOUND_DATA_ROOT)
+
+
+def mover_narracoes_antigas():
+    """Na primeira vez com a biblioteca, leva as narrações antigas (C:) para SHARED e corrige o banco."""
+    if saidas.pasta_compartilhada() is None:
+        return
+    from narration_queue import NarrationQueue
+    movidos = saidas.mover_conteudo(SOCIAL_SOUND_DATA_ROOT / "narracoes", FILA_DIR)
+    if movidos:
+        NarrationQueue(SOCIAL_SOUND_DATA_ROOT / "narration_queue.sqlite3").relocate_folders(
+            {str(antigo): str(novo) for antigo, novo in movidos})
+    saidas.mover_conteudo(BASE / "saidas", SAIDAS)
+
+
+mover_narracoes_antigas()
+
 narration_router = create_narration_router(
     lock=_lock, run=run, synth=synth, ensure_preset=ensure_preset, unload_engine=unload_voxcpm2,
     preset_by_id=preset_by_id, find_mine=find_mine, parse_text=parse_text,
     split_sentences=split_sentences, tighten=tighten,
-    data_dir=SOCIAL_SOUND_DATA_ROOT, output_dir=SOCIAL_SOUND_DATA_ROOT / "narracoes",
+    data_dir=SOCIAL_SOUND_DATA_ROOT, output_dir=FILA_DIR,
     inference_lock=ENGINE_INFERENCE_LOCK,
 )
 app.include_router(narration_router)
@@ -673,9 +732,10 @@ DIALOGO_CTX = dict(
     saidas=SAIDAS, unload_engine=unload_voxcpm2, external=narration_router.external_engines,
 )
 app.include_router(dialogo.criar_router(DIALOGO_CTX))
-# Áudios da fila ficam no diretório de dados do usuário, fora da pasta do programa.
-NARRACAO_AUDIO_DIR = SOCIAL_SOUND_DATA_ROOT / "narracoes"
+# Áudios da fila: na biblioteca (SHARED) ou no diretório de dados do usuário, fora da pasta do programa.
+NARRACAO_AUDIO_DIR = FILA_DIR
 NARRACAO_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
+PASTAS_ABRIVEIS.update(narracao=NARRACAO_DIR, fila=FILA_DIR, dialogo=SAIDAS)
 app.mount("/saidas/narracoes", StaticFiles(directory=str(NARRACAO_AUDIO_DIR)), name="narracoes-audio")
 app.mount("/saidas", StaticFiles(directory=str(SAIDAS)), name="saidas")
 DIALOGO_WEB = BASE / "dialogo_web"

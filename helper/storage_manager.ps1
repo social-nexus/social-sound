@@ -20,7 +20,7 @@ param(
     [switch]$RemoveOriginals
 )
 
-$StorageManagerVersion = "2.1.1"
+$StorageManagerVersion = "2.2.0"
 $ErrorActionPreference = "Stop"
 
 class CancelledByUser : System.Exception {
@@ -138,7 +138,10 @@ function Get-MigrationPlan([string]$NewRoot, [string]$PreviousRoot) {
         @{ Label = "PyTorch"; Source = (Join-Path $userCache "torch"); Sub = "Torch"; SystemCache = $true },
         @{ Label = "GGUF do Social Sound"; Source = (Join-Path $env:LOCALAPPDATA "SocialSound\models"); Sub = "LLM"; SystemCache = $false },
         @{ Label = "GGUF do Social Music Beat"; Source = (Join-Path $env:LOCALAPPDATA "SocialMusicBeat\models"); Sub = "LLM"; SystemCache = $false },
-        @{ Label = "Narradores (Supertonic)"; Source = (Join-Path $env:LOCALAPPDATA "SocialNexus\Models\Narradores"); Sub = "Narradores"; SystemCache = $false }
+        @{ Label = "Narradores (Supertonic)"; Source = (Join-Path $env:LOCALAPPDATA "SocialNexus\Models\Narradores"); Sub = "Narradores"; SystemCache = $false },
+        # Motor llama.cpp: a mesma versao nas duas ferramentas; fica uma copia so, compartilhada.
+        @{ Label = "Motor llama.cpp do Social Sound"; Source = (Join-Path $env:LOCALAPPDATA "SocialSound\runtime"); Sub = "Runtimes\llama.cpp"; SystemCache = $false },
+        @{ Label = "Motor llama.cpp do Social Music Beat"; Source = (Join-Path $env:LOCALAPPDATA "SocialMusicBeat\runtime"); Sub = "Runtimes\llama.cpp"; SystemCache = $false }
     )
     # Caches que a pessoa ja tinha movido com variaveis do Windows (ex.: HF_HOME=D:\IA-Cache\huggingface).
     foreach ($var in @(
@@ -152,7 +155,7 @@ function Get-MigrationPlan([string]$NewRoot, [string]$PreviousRoot) {
         $candidates += @{ Label = "$($var.Label) (variavel $($var.Name) do Windows)"; Source = $value; Sub = $var.Sub; SystemCache = $true }
     }
     if ($PreviousRoot) {
-        foreach ($sub in @("HuggingFace", "Torch", "LLM", "Narradores", "Social-Sound")) {
+        foreach ($sub in @("HuggingFace", "Torch", "LLM", "Narradores", "Social-Sound", "Runtimes", "SHARED")) {
             $candidates += @{ Label = "Biblioteca anterior: $sub"; Source = (Join-Path $PreviousRoot $sub); Sub = $sub; SystemCache = $false }
         }
     }
@@ -463,6 +466,8 @@ function Invoke-StorageManager {
     Write-Host "  GGUF (LLM):   $(Join-Path $newRoot 'LLM')"
     Write-Host "  Narradores:   $(Join-Path $newRoot 'Narradores')"
     Write-Host "  MARK:         $(Join-Path $newRoot 'Social-Sound\MARK')"
+    Write-Host "  llama.cpp:    $(Join-Path $newRoot 'Runtimes\llama.cpp')"
+    Write-Host "  Narracoes e musicas prontas: $(Join-Path $newRoot 'SHARED')"
     if ($aceSource) { Write-Host "  ACE-Step:     $aceDestination (junction no caminho original)" }
 
     $removable = @($moved | Where-Object { $_.Copied -and $_.Conflicts.Count -eq 0 -and -not $_.Tree.HasReparse })

@@ -26,6 +26,7 @@ from urllib.request import Request as URLRequest, urlopen
 import httpx
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from ai_providers import generate_with_provider
+import runtime_compartilhado
 from security_config import LOCAL_HOSTS, LOCAL_ORIGINS
 
 router = APIRouter(prefix="/api/ai", tags=["ia-local"])
@@ -39,6 +40,8 @@ PROCESS: subprocess.Popen | None = None
 ACTIVE_MODEL: str | None = None
 ACTIVE_VARIANT: str | None = None
 PORT = 8010
+APP_ID = "social-sound"
+APP_NAMES = {"social-sound": "Social Sound", "social-music-beat": "Social Music Beat"}
 
 def data_root() -> Path:
     override = os.environ.get("SOCIAL_SOUND_DATA")
@@ -53,7 +56,12 @@ def data_root() -> Path:
     return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "social-sound"
 
 ROOT = data_root()
-RUNTIME_DIR = ROOT / "runtime"
+# Motor llama.cpp: na biblioteca Social Nexus (Runtimes/llama.cpp), compartilhado com o
+# Social Music Beat; sem biblioteca, continua na pasta de dados desta instalação.
+RUNTIME_DIR = runtime_compartilhado.runtime_dir(ROOT / "runtime")
+if runtime_compartilhado.is_shared(RUNTIME_DIR):
+    # Atualização sem rodar o instalador: traz o motor que estava no C: para a biblioteca.
+    runtime_compartilhado.bring_old_runtime(ROOT / "runtime", RUNTIME_DIR)
 
 def models_dir() -> Path:
     """GGUFs usam a subpasta LLM da biblioteca Social Nexus quando configurada."""
@@ -62,7 +70,7 @@ def models_dir() -> Path:
         return (Path(shared_root).expanduser() / "LLM")
     return Path(os.environ.get("SOCIAL_SOUND_MODELS_DIR", str(ROOT / "models"))).expanduser()
 
-# O runtime llama.cpp e os logs continuam locais a esta instalacao.
+# Os logs continuam locais a esta instalacao.
 MODELS_DIR = models_dir()
 LOG_DIR = ROOT / "logs"
 for directory in (RUNTIME_DIR, MODELS_DIR, LOG_DIR):
@@ -410,6 +418,9 @@ def _install_runtime_worker(jid: str, variant: str):
                 with RUNTIME_LIFECYCLE_LOCK:
                     if ACTIVE_VARIANT == variant and PROCESS and PROCESS.poll() is None:
                         raise RuntimeError("O runtime foi ativado durante a instalação. Desligue-o antes de substituir os arquivos.")
+                    other = runtime_compartilhado.used_by_other_app(RUNTIME_DIR, APP_ID, variant)
+                    if other:
+                        raise RuntimeError(f"Este motor está aberto no {APP_NAMES.get(other, other)}. Desligue a IA local lá antes de reinstalar.")
                     try:
                         if final.exists():
                             final.replace(backup)
@@ -531,6 +542,7 @@ def _stop_runtime():
             PROCESS = None
             ACTIVE_MODEL = None
             ACTIVE_VARIANT = None
+        runtime_compartilhado.clear_in_use(RUNTIME_DIR, APP_ID)
         if proc and proc.poll() is None:
             try:
                 proc.terminate()
@@ -591,6 +603,7 @@ def _start_runtime(model_id: str, variant: str, gpu_layers: int = 0):
             log.close()
         with LOCK:
             PROCESS, ACTIVE_MODEL, ACTIVE_VARIANT = proc, model_id, variant
+        runtime_compartilhado.mark_in_use(RUNTIME_DIR, APP_ID, variant, proc.pid)
         deadline = time.time() + 180
         while time.time() < deadline:
             if proc.poll() is not None:
@@ -662,6 +675,10 @@ def uninstall_runtime(variant: str, request: Request):
                 if ACTIVE_GENERATIONS:
                     raise HTTPException(409, "Este runtime está sendo usado para gerar texto. Aguarde a geração terminar.")
                 _stop_runtime()
+            other = runtime_compartilhado.used_by_other_app(RUNTIME_DIR, APP_ID, variant)
+            if other:
+                raise HTTPException(409, f"Este motor é compartilhado e está aberto no {APP_NAMES.get(other, other)}. "
+                                         "Desligue a IA local lá antes de desinstalar.")
             root = RUNTIME_DIR.resolve()
             targets = [RUNTIME_DIR / variant]
             targets.extend(RUNTIME_DIR.glob(variant + ".staging-*"))
@@ -673,6 +690,16 @@ def uninstall_runtime(variant: str, request: Request):
                 resolved = target.resolve()
                 if resolved == root or root not in resolved.parents:
                     raise HTTPException(400, "O caminho de runtime está fora da pasta permitida.")
+            # Renomeia antes de apagar: se algum programa estiver com o motor aberto, o Windows recusa a
+            # troca e nada é removido pela metade. O nome segue o padrão .backup-* já limpo acima.
+            final_dir = RUNTIME_DIR / variant
+            if final_dir.exists():
+                removing = RUNTIME_DIR / (variant + ".backup-" + uuid.uuid4().hex[:8])
+                try:
+                    final_dir.replace(removing)
+                except OSError:
+                    raise HTTPException(409, "O motor está em uso por outro programa e não pode ser removido agora.")
+                targets = [removing if target == final_dir else target for target in targets]
             removed_bytes = 0
             for target in targets:
                 if not target.exists():

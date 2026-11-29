@@ -374,3 +374,46 @@ class NarrationQueue:
             )
             if not cur.rowcount:
                 raise KeyError(candidate_id)
+
+    def relocate_folders(self, moves: dict[str, str]) -> int:
+        """Atualiza os caminhos gravados depois que pastas de narração foram movidas.
+
+        `moves` mapeia a pasta antiga para a nova (texto). Usado quando as narrações vão para a
+        biblioteca (SHARED). Devolve quantos registros foram atualizados.
+        """
+        if not moves:
+            return 0
+
+        # Também pelo nome da pasta (o id da narração): o caminho gravado pode ter outro prefixo,
+        # por exemplo se a pasta de dados já tinha mudado de lugar antes.
+        by_name = {Path(old).name: Path(new) for old, new in moves.items()}
+
+        def novo(path):
+            if not path:
+                return path
+            for old, new in moves.items():
+                old_norm = old.rstrip("\\/")
+                if path == old_norm or path.startswith(old_norm + "\\") or path.startswith(old_norm + "/"):
+                    return new.rstrip("\\/") + path[len(old_norm):]
+            stored = Path(path.replace("\\", "/"))
+            folder = by_name.get(stored.parent.name)
+            if folder is not None and not Path(path).exists() and (folder / stored.name).exists():
+                return str(folder / stored.name)
+            return path
+
+        changed = 0
+        with self._connect() as db:
+            for row in db.execute("SELECT id, parts_json FROM narration_jobs").fetchall():
+                parts = json.loads(row["parts_json"])
+                updated = [dict(part, audio_path=novo(part.get("audio_path"))) for part in parts]
+                if updated != parts:
+                    db.execute("UPDATE narration_jobs SET parts_json=? WHERE id=?",
+                               (json.dumps(updated, ensure_ascii=False), row["id"]))
+                    changed += 1
+            for row in db.execute("SELECT id, audio_path FROM narration_candidates").fetchall():
+                path = novo(row["audio_path"])
+                if path != row["audio_path"]:
+                    db.execute("UPDATE narration_candidates SET audio_path=? WHERE id=?", (path, row["id"]))
+                    changed += 1
+            db.commit()
+        return changed
