@@ -51,6 +51,8 @@ def test_manager_is_ascii_and_versioned():
     text = MANAGER.read_bytes()
     assert all(b < 128 for b in text), "use só ASCII: o PowerShell 5.1 lê .ps1 sem BOM como ANSI"
     assert b'$StorageManagerVersion = "' in text
+    # Get-FileHash some quando o PowerShell 5.1 é aberto a partir do 7 (PSModulePath herdado).
+    assert b"Get-FileHash" not in text.replace(b"em vez de Get-FileHash", b"")
 
 
 def test_first_setup_writes_config_and_moves_caches_from_both_apps(tmp_path):

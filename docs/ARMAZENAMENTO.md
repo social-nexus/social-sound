@@ -1,6 +1,6 @@
 # Biblioteca de modelos Social Nexus — especificação comum
 
-Versão da especificação: **2** · Gerenciador: `helper/storage_manager.ps1` **2.1.0**
+Versão da especificação: **2** · Gerenciador: `helper/storage_manager.ps1` **2.1.1**
 
 Este documento vale para **Social Sound** e **Social Music Beat**. Os dois repositórios devem ter
 uma cópia idêntica deste arquivo e do `helper/storage_manager.ps1`. Qualquer mudança é feita

@@ -20,7 +20,7 @@ param(
     [switch]$RemoveOriginals
 )
 
-$StorageManagerVersion = "2.1.0"
+$StorageManagerVersion = "2.1.1"
 $ErrorActionPreference = "Stop"
 
 class CancelledByUser : System.Exception {
@@ -104,7 +104,16 @@ function Get-TreeFiles([string]$Dir) {
 }
 
 function Get-FileSha256([string]$Path) {
-    return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+    # .NET direto em vez de Get-FileHash: aberto a partir do PowerShell 7 (ex.: GitHub Actions), o Windows
+    # PowerShell 5.1 herda o PSModulePath do 7 e esse comando deixa de existir.
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $stream = [IO.File]::OpenRead($Path)
+    try {
+        return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '')
+    } finally {
+        $stream.Dispose()
+        $sha.Dispose()
+    }
 }
 
 # ---------------------------------------------------------------- plano de migracao
