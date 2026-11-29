@@ -6,6 +6,7 @@ Três etapas, todas revisáveis na tela:
   3. Vírgulas de respiração em frases longas
 """
 import json
+import os
 import re
 import shutil
 import threading
@@ -25,7 +26,28 @@ except Exception:  # pragma: no cover
     num2words = None
 
 BASE = Path(__file__).parent
-MARK_DIR = BASE / "modelos" / "mark"
+# Local antigo (dentro da pasta de instalação). Continua sendo o padrão quando não há
+# biblioteca compartilhada, para não mover nada para C: sem o usuário pedir.
+LEGACY_MARK_DIR = BASE / "modelos" / "mark"
+
+
+def mark_dir() -> Path:
+    """Pasta do modelo Mark, na mesma ordem de prioridade das outras áreas.
+
+    1. SOCIAL_SOUND_MARK_DIR (escolha manual)
+    2. <SOCIAL_NEXUS_MODELS_DIR>/Social-Sound/MARK (biblioteca compartilhada, ex.: D:\\IA_MODELS)
+    3. server/modelos/mark (instalação sem biblioteca compartilhada)
+    """
+    manual = os.environ.get("SOCIAL_SOUND_MARK_DIR")
+    if manual:
+        return Path(manual).expanduser()
+    shared_root = os.environ.get("SOCIAL_NEXUS_MODELS_DIR")
+    if shared_root:
+        return Path(shared_root).expanduser() / "Social-Sound" / "MARK"
+    return LEGACY_MARK_DIR
+
+
+MARK_DIR = mark_dir()
 MARK_URLS = {
     "tags.json": "https://huggingface.co/Mythologic/mark/resolve/main/tags.json",
     "mark_int8.onnx": "https://huggingface.co/Mythologic/mark/resolve/main/mark_int8.onnx",
@@ -36,6 +58,56 @@ MARK_LANGS = [
     "ku", "ln", "lt", "lv", "mi", "pl", "pt", "qu", "ro", "sk", "sl", "sm", "sr", "tk", "tr", "uz", "vi", "wo", "yo",
 ]
 LANG_PT = MARK_LANGS.index("pt")
+
+
+def migrar_mark_legado(origem: Path, destino: Path) -> int:
+    """Move um Mark já baixado na pasta antiga para a pasta atual, sem baixar de novo.
+
+    Cópia para arquivo temporário, conferência do tamanho e troca atômica; só então o
+    original é apagado. Links simbólicos são ignorados. Devolve quantos arquivos moveu.
+    """
+    try:
+        if origem.resolve() == destino.resolve() or not origem.is_dir() or origem.is_symlink():
+            return 0
+    except OSError:
+        return 0
+    movidos = 0
+    nomes = list(MARK_URLS) + [n + ".baixando" for n in MARK_URLS]
+    for nome in nomes:
+        src = origem / nome
+        if src.is_symlink() or not src.is_file():
+            continue
+        dst = destino / nome
+        if nome.endswith(".baixando") and (destino / nome[: -len(".baixando")]).exists():
+            continue  # o arquivo final já existe no destino; o parcial antigo fica onde está
+        if dst.exists():
+            if not dst.is_symlink() and dst.stat().st_size == src.stat().st_size:
+                src.unlink()  # cópia idêntica já está no destino: remove a duplicada
+            continue
+        destino.mkdir(parents=True, exist_ok=True)
+        tmp = dst.with_name(nome + ".migrando")
+        shutil.copy2(src, tmp)
+        if tmp.stat().st_size != src.stat().st_size:
+            tmp.unlink(missing_ok=True)
+            raise IOError(f"cópia incompleta ao migrar {nome}")
+        tmp.replace(dst)
+        src.unlink()
+        movidos += 1
+    for pasta in (origem, origem.parent):
+        try:
+            if pasta.is_dir() and not pasta.is_symlink() and not any(pasta.iterdir()):
+                pasta.rmdir()
+        except OSError:
+            break
+    return movidos
+
+
+MARK_MIGRACAO_ERRO = None
+if MARK_DIR != LEGACY_MARK_DIR:
+    try:
+        migrar_mark_legado(LEGACY_MARK_DIR, MARK_DIR)
+    except Exception as _e:  # noqa: BLE001 - nunca impedir o servidor de ligar
+        MARK_MIGRACAO_ERRO = f"{type(_e).__name__}: {_e}"[:300]
 
 
 def sem_acentos(s: str) -> str:
@@ -700,6 +772,8 @@ def rota_status():
         "num2words": num2words is not None,
         "download": DOWNLOAD,
         "pasta": str(MARK_DIR),
+        "pasta_compartilhada": bool(os.environ.get("SOCIAL_NEXUS_MODELS_DIR")) and MARK_DIR != LEGACY_MARK_DIR,
+        "migracao_erro": MARK_MIGRACAO_ERRO,
     }
 
 

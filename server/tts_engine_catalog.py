@@ -41,6 +41,26 @@ ENGINES = [
         "license_url": "https://huggingface.co/Supertone/supertonic-3/blob/main/LICENSE",
     },
     {
+        "id": "chatterbox",
+        "download_estimate": "Modelos: ~3,2 GB · dependências: ~3–4 GB",
+        "disk_estimate": "Espaço livre recomendado: ~8 GB",
+        "size_notes": "Pesos multilíngues do Chatterbox (aprox. 3,2 GB) mais um ambiente PyTorch CUDA separado. Pode variar por versões/cache.",
+        "name": "Chatterbox Multilingual",
+        "model": "ResembleAI/chatterbox",
+        "package": "chatterbox-tts==0.1.7",
+        "code_license": "MIT",
+        "weights_license": "MIT",
+        "commercial_use": True,
+        "commercial_label": "Comercial permitido",
+        "category": "commercial",
+        "installed": False,
+        "voice_cloning": True,
+        "notes": "Motor da Resemble AI com 23 idiomas, incluindo português. Clona uma voz a partir de poucos segundos de áudio, sem precisar de transcrição, e tem uma voz própria para quando não houver referência. Código e pesos MIT: uso comercial permitido. Cada áudio gerado recebe uma marca d'água inaudível (Perth) que identifica conteúdo criado por IA. Use apenas vozes com autorização.",
+        "model_url": "https://huggingface.co/ResembleAI/chatterbox",
+        "code_url": "https://github.com/resemble-ai/chatterbox",
+        "license_url": "https://huggingface.co/ResembleAI/chatterbox",
+    },
+    {
         "id": "omnivoice",
         "download_estimate": "Modelos: ~3 GB · dependências: ~2–4 GB",
         "disk_estimate": "Espaço livre recomendado: ~6 GB",
@@ -82,9 +102,9 @@ ENGINES = [
 ]
 
 
-def public_catalog(*, supertonic_installed: bool = False, omnivoice_installed: bool = False, f5tts_installed: bool = False) -> list[dict]:
-    return [
-        dict(engine, installed=(supertonic_installed if engine["id"] == "supertonic3" else omnivoice_installed if engine["id"] == "omnivoice" else f5tts_installed if engine["id"] == "f5tts" else engine["installed"]),
-             reviewed_on=REVIEWED_ON)
-        for engine in ENGINES
-    ]
+def public_catalog(*, supertonic_installed: bool = False, omnivoice_installed: bool = False, f5tts_installed: bool = False,
+                   chatterbox_installed: bool = False) -> list[dict]:
+    installed = {"supertonic3": supertonic_installed, "omnivoice": omnivoice_installed, "f5tts": f5tts_installed,
+                 "chatterbox": chatterbox_installed}
+    return [dict(engine, installed=installed.get(engine["id"], engine["installed"]), reviewed_on=REVIEWED_ON)
+            for engine in ENGINES]

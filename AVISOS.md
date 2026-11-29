@@ -46,11 +46,12 @@ Nada abaixo está dentro deste repositório. O instalador baixa direto das fonte
 
 | Item | Código / pesos | Observação |
 |---|---|---|
+| Chatterbox Multilingual | Código MIT; pesos MIT | Uso comercial permitido; os áudios gerados levam marca d'água inaudível (Perth) que identifica IA. |
 | Supertonic 3 | Código MIT; pesos OpenRAIL-M | Uso comercial sujeito às restrições OpenRAIL-M; SDK Python arquivado, sem novas correções/suporte. |
 | OmniVoice | Código Apache-2.0; pesos CC-BY-NC | Pesos somente não comerciais; tokenizer Higgs Audio V2 possui licença comunitária separada. |
 | F5-TTS PT-BR | Código MIT; checkpoint CC-BY-NC-4.0 | Checkpoint comunitário, somente uso não comercial; não é mantido pelo projeto oficial F5-TTS. |
 
-Leia os termos dos modelos e dos componentes auxiliares antes de instalar ou usar. Links: [Supertonic 3](https://huggingface.co/Supertone/supertonic-3), [OmniVoice](https://huggingface.co/k2-fsa/OmniVoice), [tokenizer Higgs Audio V2](https://huggingface.co/bosonai/higgs-audio-v2-tokenizer), [F5-TTS PT-BR](https://huggingface.co/Cataldir/F5-TTS-pt-br).
+Leia os termos dos modelos e dos componentes auxiliares antes de instalar ou usar. Links: [Supertonic 3](https://huggingface.co/Supertone/supertonic-3), [OmniVoice](https://huggingface.co/k2-fsa/OmniVoice), [tokenizer Higgs Audio V2](https://huggingface.co/bosonai/higgs-audio-v2-tokenizer), [F5-TTS PT-BR](https://huggingface.co/Cataldir/F5-TTS-pt-br), [Chatterbox](https://huggingface.co/ResembleAI/chatterbox).
 
 **IA local e runtime** (instalados sob demanda; não fazem parte do instalador base):
 

@@ -30,7 +30,7 @@ const STATIC_EN={
 "Adicionar narração à fila":"Add narration to queue","Texto da narração":"Narration text",
 "Cole aqui uma narração curta ou longa. Textos longos serão divididos automaticamente, respeitando frases e palavras.":"Paste a short or long narration here. Long texts are automatically split at sentence and word boundaries.",
 "Abrir arquivo TXT":"Open TXT file","Você também pode colar o texto diretamente.":"You can also paste the text directly.",
-"Motor de voz":"Voice engine","Voz":"Voice","Duração-alvo por parte":"Target duration per part","30 segundos":"30 seconds","45 segundos":"45 seconds","60 segundos":"60 seconds","90 segundos":"90 seconds","120 segundos":"120 seconds",
+"Motor de voz":"Voice engine","Voz própria do Chatterbox":"Chatterbox built-in voice","Chatterbox: uso comercial permitido. Clona a voz só pelo áudio, sem transcrição. Use apenas vozes com autorização.":"Chatterbox: commercial use allowed. Clones a voice from audio alone, no transcript needed. Use only authorized voices.","Voz":"Voice","Duração-alvo por parte":"Target duration per part","30 segundos":"30 seconds","45 segundos":"45 seconds","60 segundos":"60 seconds","90 segundos":"90 seconds","120 segundos":"120 seconds",
 "Estilo / direção de voz (opcional)":"Voice style / direction (optional)","Ex.: voz calma, ritmo de documentário, tom acolhedor":"e.g. calm voice, documentary pace, warm tone",
 "O VoxCPM2 aceita vozes salvas e vozes predefinidas.":"VoxCPM2 supports saved and preset voices.",
 "Áudio de referência (WAV, FLAC ou OGG, até 25 MB)":"Reference audio (WAV, FLAC or OGG, up to 25 MB)",
@@ -81,6 +81,8 @@ let jobs=[];let queuePaused=false;let voicesData=null;const jobElapsed=new Map()
 const esc=value=>String(value??"").replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
 const statusLabel=s=>T(({queued:"Na fila",processing:"Em andamento",completed:"Concluída",failed:"Falhou",interrupted:"Interrompida"}[s]||s));
 async function request(url,options={}){const res=await fetch(url,options);if(!res.ok){let msg="Erro "+res.status;try{const d=await res.json();msg=d.detail||msg}catch{}throw new Error(msg)}return res.json()}
+const CLONERS=["omnivoice","f5tts","chatterbox"];
+const savedCloneVoices=engine=>(voicesData?.mine||[]).filter(v=>engine==="chatterbox"||v.has_transcript).map(v=>({id:engine+":mine:"+v.name,label:v.name+" — "+T("Voz do Estúdio de Voz")}));
 function refreshVoiceOptions(){
  const engine=$("engine").value;let opts=[];
  if(engine==="supertonic3"){
@@ -88,11 +90,15 @@ function refreshVoiceOptions(){
   $("styleField").style.display="none";$("omnivoiceFields").style.display="none";
   $("stylehint").textContent=T("Supertonic 3 usa 10 vozes predefinidas. Clonagem de áudio não está disponível.");
  }else if(engine==="omnivoice"){
-  opts=[{id:"omnivoice:auto",label:T("Voz automática")},{id:"omnivoice:clone",label:T("Clonar voz com áudio de referência")},{id:"omnivoice:design",label:T("Criar voz por descrição")}];
+  opts=[...savedCloneVoices("omnivoice"),{id:"omnivoice:auto",label:T("Voz automática")},{id:"omnivoice:clone",label:T("Clonar voz com áudio de referência")},{id:"omnivoice:design",label:T("Criar voz por descrição")}];
   $("omnivoiceFields").style.display="block";$("styleField").style.display="none";
   $("stylehint").textContent=T("OmniVoice é somente para uso não comercial. Use apenas sua voz ou uma voz com autorização.");
+ }else if(engine==="chatterbox"){
+  opts=[...savedCloneVoices("chatterbox"),{id:"chatterbox:auto",label:T("Voz própria do Chatterbox")},{id:"chatterbox:clone",label:T("Clonar voz com áudio de referência")}];
+  $("omnivoiceFields").style.display="block";$("styleField").style.display="none";
+  $("stylehint").textContent=T("Chatterbox: uso comercial permitido. Clona a voz só pelo áudio, sem transcrição. Use apenas vozes com autorização.");
  }else if(engine==="f5tts"){
-  opts=[{id:"f5tts:clone",label:T("Clonar voz com áudio de referência")}];
+  opts=[...savedCloneVoices("f5tts"),{id:"f5tts:clone",label:T("Clonar voz com áudio de referência")}];
   $("omnivoiceFields").style.display="block";$("styleField").style.display="none";
   $("stylehint").textContent=T("F5-TTS PT-BR é um modelo comunitário experimental e somente para uso não comercial. Use uma voz autorizada.");
  }else{
@@ -101,50 +107,44 @@ function refreshVoiceOptions(){
   $("stylehint").textContent=T("O VoxCPM2 aceita vozes salvas e vozes predefinidas.");
  }
  $("voice").innerHTML=opts.map(v=>'<option value="'+esc(v.id)+'">'+esc(v.label)+'</option>').join("")||'<option value="">'+T("Nenhuma voz encontrada")+'</option>';
- if(engine==="omnivoice"||engine==="f5tts")refreshOmniMode();
+ if(CLONERS.includes(engine))refreshOmniMode();
 }
 function refreshOmniMode(){
- const engine=$("engine").value;if(engine!=="omnivoice"&&engine!=="f5tts")return;
- const mode=engine==="f5tts"?"clone":($("voice").value.split(":")[1]||"auto");
- $("omnivoiceReferenceField").style.display=mode==="clone"?"block":"none";
+ const engine=$("engine").value;if(!CLONERS.includes(engine))return;
+ const saved=$("voice").value.includes(":mine:");
+ const mode=engine==="f5tts"||saved?"clone":($("voice").value.split(":")[1]||"auto");
+ $("omnivoiceReferenceField").style.display=mode==="clone"&&!saved?"block":"none";
+ const needsText=engine!=="chatterbox";$("omnivoiceReferenceText").style.display=needsText?"":"none";
+ const textLabel=document.querySelector('label[for="omnivoiceReferenceText"]');if(textLabel)textLabel.style.display=needsText?"":"none";
  $("styleField").style.display=mode==="design"?"block":"none";
  if(mode==="design"){$("style").placeholder="Ex.: voz feminina adulta, grave, acolhedora, sotaque brasileiro, ritmo calmo";$("stylehint").textContent="Descreva as características desejadas. Não imite pessoa real sem autorização."}
 }
 async function loadVoices(){try{voicesData=await fetch("/voices").then(r=>r.json());refreshVoiceOptions()}catch(e){$("formerror").textContent=T("Não foi possível carregar as vozes: ")+e.message}}
+// O catálogo, as licenças e a instalação ficam na aba Motores de Voz; aqui só se escolhe um motor instalado.
+const ENGINE_KEY="socialsound:fila-motor";
 async function loadEngines(){
  try{
-  const data=await request(API+"/engines"),engines=data.engines||[];
-  const supertonic=engines.find(e=>e.id==="supertonic3"),omni=engines.find(e=>e.id==="omnivoice"),f5=engines.find(e=>e.id==="f5tts");
-  $("engine").innerHTML='<option value="voxcpm2">VoxCPM2</option>'+
-   (supertonic&&supertonic.installed?'<option value="supertonic3">Supertonic 3</option>':'<option value="supertonic3" disabled>Supertonic 3 — '+T("Opcional · instalar pela aba Motores de Voz")+'</option>')+
-   (omni&&omni.installed?'<option value="omnivoice">OmniVoice'+(UI_LANG==="en"?" (non-commercial)":" (não comercial)")+'</option>':'<option value="omnivoice" disabled>OmniVoice — '+T("Opcional · instalar pela aba Motores de Voz")+'</option>')+
-   (f5&&f5.installed?'<option value="f5tts">F5-TTS PT-BR'+(UI_LANG==="en"?" (non-commercial)":" (não comercial)")+'</option>':'<option value="f5tts" disabled>F5-TTS PT-BR — '+T("Opcional · instalar pela aba Motores de Voz")+'</option>');
-  const groups=[["commercial",T("Motores com uso comercial permitido")],["non_commercial",T("Motores não comerciais")]];
-  $("engines").innerHTML=groups.map(([category,title])=>{
-   const items=engines.filter(e=>e.category===category);
-   return '<div><h3 style="font-size:13px;margin:0 0 9px">'+title+'</h3>'+items.map(e=>{
-    const status=e.installed?(["supertonic3","omnivoice","f5tts"].includes(e.id)?T("Instalado"):T("Integrado")):T(e.id==="supertonic3"||e.id==="omnivoice"||e.id==="f5tts"?"Opcional · instalar pela aba Motores de Voz":"Opcional · não instalado");
-    const installButton=e.installed&&["supertonic3","omnivoice","f5tts","voxcpm2"].includes(e.id)?'<button type="button" class="btn" data-uninstall-engine="'+esc(e.id)+'">'+(e.id==="voxcpm2"?T("Liberar pesos baixados"):T("Desinstalar e excluir"))+'</button>':'';
-    return '<article class="engine"><span class="status '+(e.installed?'completed':'')+'">'+status+'</span><h3>'+esc(e.name)+'</h3><div class="meta">'+T("Código:")+ ' '+esc(e.code_license)+'<br>'+T("Pesos:")+' '+esc(e.weights_license)+'<br>'+T("Clonagem:")+' '+(e.voice_cloning?T("Sim"):T("Não"))+(e.download_estimate?'<br><strong>'+T("Download estimado:")+'</strong> '+esc(T(e.download_estimate)):'')+(e.disk_estimate?'<br>'+esc(T(e.disk_estimate)):'')+'</div><p>'+esc(T(e.size_notes||''))+'</p><p>'+esc(T(e.notes))+'</p><a href="'+esc(e.model_url)+'" target="_blank" rel="noreferrer">'+T("Modelo e licença oficial")+'</a> · <a href="'+esc(e.code_url)+'" target="_blank" rel="noreferrer">'+T("Código")+'</a>'+(e.tokenizer_url?' · <a href="'+esc(e.tokenizer_url)+'" target="_blank" rel="noreferrer">'+T("Licença tokenizer")+'</a>':'')+installButton+'</article>';
-   }).join("")+'</div>';
-  }).join("");
-  $("engines").querySelectorAll("[data-uninstall-engine]").forEach(button=>button.addEventListener("click",()=>uninstallEngine(button.dataset.uninstallEngine)));
+  const data=await request(API+"/engines"),engines=(data.engines||[]).filter(e=>e.installed);
+  const select=$("engine");let previous=select.value;try{previous=previous||localStorage.getItem(ENGINE_KEY)||"";}catch{}
+  select.innerHTML=engines.map(e=>'<option value="'+esc(e.id)+'">'+esc(e.name)+(e.commercial_use?"":(UI_LANG==="en"?" (non-commercial)":" (não comercial)"))+'</option>').join("")||'<option value="voxcpm2">VoxCPM2</option>';
+  if([...select.options].some(o=>o.value===previous))select.value=previous;
+  $("enginehint").textContent=engines.length>1?"":T("Para usar outros motores, instale-os na aba Motores de Voz.");
   refreshVoiceOptions();
- }catch(e){$("engines").textContent=T("Não foi possível carregar o catálogo de motores.");}
+ }catch(e){$("formerror").textContent=T("Não foi possível carregar o catálogo de motores.");}
 }
-async function uninstallEngine(id){const isCore=id==="voxcpm2";const name=({voxcpm2:"VoxCPM2",supertonic3:"Supertonic 3",omnivoice:"OmniVoice",f5tts:"F5-TTS PT-BR"})[id]||id;if(!confirm(isCore?T("Descarregar o VoxCPM2 da memória e liberar seus pesos baixados? O motor continuará integrado e poderá baixar os pesos novamente quando for usado."):T("Desinstalar ")+name+T("? O ambiente exclusivo será removido. Narrações e projetos serão preservados.")))return;let deleteShared=false;if(isCore||["omnivoice","f5tts"].includes(id))deleteShared=confirm(isCore?T("Excluir também os pesos VoxCPM2 do cache Hugging Face compartilhado? Outros aplicativos que usem os mesmos arquivos poderão precisar baixá-los novamente.\n\nEscolha Cancelar para preservar os arquivos e apenas descarregar da memória."):T("Excluir também os pesos deste motor do cache Hugging Face compartilhado? Isso pode afetar outros aplicativos que usem os mesmos arquivos.\n\nEscolha Cancelar para preservar o cache."));try{const result=await request(API+"/engines/"+id,{method:"DELETE",headers:{"Content-Type":"application/json"},body:JSON.stringify({delete_shared_cache:deleteShared})});$("formerror").textContent=(isCore?T("Pesos VoxCPM2 liberados da memória/cache."):T("Motor removido."))+T(" Espaço liberado: ")+(Number(result.removed_bytes||0)/1024**3).toFixed(2)+" GB."+(result.preserved?.length?" "+result.preserved.join("; "):"");await loadEngines();}catch(e){$("formerror").textContent=T("Não foi possível desinstalar: ")+e.message;}}
 async function analyze(){const text=$("script").value.trim();if(!text)throw new Error(T("Cole ou carregue o texto primeiro."));const result=await request(API+"/split",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text,target_seconds:Number($("duration").value)})});$("splitinfo").textContent=result.parts.length+T(" parte(s) estimada(s).");return result}
 async function enqueue(){
  try{
   $("formerror").textContent="";
   const text=$("script").value.trim();if(!text)throw new Error("Cole ou carregue o texto primeiro.");
   const engine=$("engine").value,voice=$("voice").value;
-  const mode=engine==="f5tts"?"clone":engine==="omnivoice"?(voice.split(":")[1]||"auto"):"auto";
+  const savedVoice=voice.includes(":mine:");
+  const mode=engine==="f5tts"||savedVoice?"clone":(engine==="omnivoice"||engine==="chatterbox")?(voice.split(":")[1]||"auto"):"auto";
   let reference_audio="";
-  if((engine==="omnivoice"||engine==="f5tts")&&mode==="clone"){
+  if(CLONERS.includes(engine)&&mode==="clone"&&!savedVoice){
    const file=$("omnivoiceReference").files[0];
    if(!file)throw new Error(T("Selecione o áudio de referência."));
-   if(!$("omnivoiceReferenceText").value.trim())throw new Error(T("Informe a transcrição do áudio de referência."));
+   if(engine!=="chatterbox"&&!$("omnivoiceReferenceText").value.trim())throw new Error(T("Informe a transcrição do áudio de referência."));
    const form=new FormData();form.append("file",file);
    const uploaded=await request(API+"/omnivoice/reference",{method:"POST",body:form});
    reference_audio=uploaded.reference_audio;
@@ -159,14 +159,14 @@ function render(candidates){
  const labels=UI_LANG==="en"?{part:"Part",of:"of",pending:"pending",regen:"Regenerate this part",candidate:"New version — awaiting your approval",approve:"Approve and replace",discard:"Discard",narration:"Narration",parts:"parts",engine:"Engine",voice:"Voice",created:"Created",completed:"parts completed",elapsed:"Elapsed time",generation:"Generation time",fullAudio:"Full audio",download:"Download full audio",details:"View parts and versions",up:"↑ Move up",down:"↓ Move down",remove:"Remove from queue",retry:"Retry"}:{part:"Parte",of:"de",pending:"pendente",regen:"Regenerar esta parte",candidate:"Nova versão — aguardando sua aprovação",approve:"Aprovar e substituir",discard:"Descartar",narration:"Narração",parts:"parte(s)",engine:"Motor",voice:"Voz",created:"Criada",completed:"partes concluídas",elapsed:"Tempo em andamento",generation:"Tempo de geração",fullAudio:"Áudio completo",download:"Baixar áudio completo",details:"Ver partes e versões",up:"↑ Subir",down:"↓ Descer",remove:"Remover da fila",retry:"Tentar novamente"};
  const statusNames={queued:UI_LANG==="en"?"Queued":"Na fila",processing:UI_LANG==="en"?"In progress":"Em andamento",completed:UI_LANG==="en"?"Completed":"Concluída",failed:UI_LANG==="en"?"Failed":"Falhou",interrupted:UI_LANG==="en"?"Interrupted":"Interrompida",pending:labels.pending};
  $("jobs").innerHTML=jobs.map(job=>{
- const engineLabel=job.engine==="supertonic3"?"Supertonic 3":job.engine==="omnivoice"?"OmniVoice":job.engine==="f5tts"?"F5-TTS PT-BR":"VoxCPM2";
+ const engineLabel=job.engine==="supertonic3"?"Supertonic 3":job.engine==="omnivoice"?"OmniVoice":job.engine==="f5tts"?"F5-TTS PT-BR":job.engine==="chatterbox"?"Chatterbox":"VoxCPM2";
  const done=job.parts.filter(p=>p.status==="completed"||p.status==="approved").length,pct=job.parts.length?Math.round(done/job.parts.length*100):0,timer=jobElapsed.get(job.id),elapsed=timer?elapsedLabel((timer.end??Date.now())-timer.start):"00:00";
  const parts=job.parts.map((part,index)=>{const cand=(candidates[job.id]||[]).filter(c=>c.part_index===index);return '<div class="part"><div class="parthead"><strong>'+labels.part+' '+(index+1)+' '+labels.of+' '+job.parts.length+'</strong><span class="status">'+esc(statusNames[part.status]||part.status||labels.pending)+'</span></div><p>'+esc(part.text)+'</p>'+(part.audio_url?'<audio controls preload="none" src="'+esc(part.audio_url)+'"></audio>':'')+(job.status==="completed"?'<div class="actions" style="margin-top:8px"><button class="secondary" data-action="regen" data-job="'+job.id+'" data-part="'+index+'">'+labels.regen+'</button></div>':'')+cand.map(c=>'<div class="candidate"><strong>'+labels.candidate+'</strong><audio controls preload="none" src="'+esc(c.audio_url)+'"></audio><div class="actions"><button class="success" data-action="approve" data-id="'+c.id+'">'+labels.approve+'</button><button class="danger" data-action="discard" data-id="'+c.id+'">'+labels.discard+'</button></div></div>').join("")+'</div>'}).join("");
  return '<article class="job"><div class="jobhead"><h3>'+labels.narration+' '+esc(job.id.slice(0,8))+' · '+job.parts.length+' '+labels.parts+'</h3><span class="status '+esc(job.status)+'">'+esc(statusLabel(job.status))+'</span></div><div class="small muted">'+labels.engine+': '+engineLabel+' · '+labels.voice+': '+esc(job.voice)+' · '+labels.created+': '+esc(job.created_at)+'</div><div class="progress"><span style="width:'+pct+'%"></span></div><div class="small muted">'+done+' '+labels.of+' '+job.parts.length+' '+labels.completed+'</div>'+(job.status==="processing"||job.status==="completed"&&timer?'<div class="small muted">⏱ '+(job.status==="processing"?labels.elapsed:labels.generation)+': '+elapsed+'</div>':'')+(job.error?'<p class="error">'+esc(job.error)+'</p>':'')+(job.audio_url?'<div style="margin:12px 0"><strong>'+labels.fullAudio+'</strong><audio controls src="'+esc(job.audio_url)+'"></audio><a class="linkbtn secondary" href="'+esc(job.audio_url)+'" download="social-sound-narracao.wav">'+labels.download+'</a></div>':'')+'<details style="margin-top:14px"><summary style="cursor:pointer;font-weight:800">'+labels.details+'</summary><div class="parts" style="margin-top:12px">'+parts+'</div></details>'+(job.status==="queued"?'<div class="actions" style="margin-top:12px"><button class="secondary" data-action="move-up" data-job="'+job.id+'">'+labels.up+'</button><button class="secondary" data-action="move-down" data-job="'+job.id+'">'+labels.down+'</button><button class="danger" data-action="remove" data-job="'+job.id+'">'+labels.remove+'</button></div>':'')+(["failed","interrupted"].includes(job.status)?'<div class="actions" style="margin-top:12px"><button data-action="requeue" data-job="'+job.id+'">'+labels.retry+'</button></div>':'')+'</article>'
  }).join("");
 }
 $("preview").addEventListener("click",async()=>{try{$("formerror").textContent="";await analyze()}catch(e){$("formerror").textContent=e.message}});
-$("enqueue").addEventListener("click",enqueue);$("refresh").addEventListener("click",refresh);$("engine").addEventListener("change",refreshVoiceOptions);$("voice").addEventListener("change",refreshOmniMode);
+$("enqueue").addEventListener("click",enqueue);$("refresh").addEventListener("click",refresh);$("engine").addEventListener("change",()=>{try{localStorage.setItem(ENGINE_KEY,$("engine").value);}catch{}refreshVoiceOptions();});window.addEventListener("focus",()=>{loadVoices();loadEngines();});$("voice").addEventListener("change",refreshOmniMode);
 $("txtfile").addEventListener("change",async e=>{const file=e.target.files[0];if(file){$("script").value=await file.text();$("filelabel").textContent=file.name;e.target.value=""}});
 $("jobs").addEventListener("click",async e=>{const b=e.target.closest("button[data-action]");if(!b)return;b.disabled=true;try{const action=b.dataset.action,job=b.dataset.job;if(action==="regen"){await request(API+"/jobs/"+job+"/parts/"+b.dataset.part+"/regenerate",{method:"POST"});await refresh()}else if(action==="approve"){await request(API+"/candidates/"+b.dataset.id+"/approve",{method:"POST"});await refresh()}else if(action==="discard"){await request(API+"/candidates/"+b.dataset.id+"/discard",{method:"POST"});await refresh()}else if(action==="requeue"){await request(API+"/jobs/"+job+"/requeue",{method:"POST"});await refresh()}else if(action==="move-up"||action==="move-down"){await request(API+"/jobs/"+job+"/"+(action==="move-up"?"move-up":"move-down"),{method:"POST"});await refresh()}else if(action==="remove"){if(confirm(T("Remover esta narração que ainda não começou?"))){await request(API+"/jobs/"+job,{method:"DELETE"});await refresh()}else b.disabled=false}}catch(err){alert(err.message);b.disabled=false}});
 $("toggleQueue").addEventListener("click",async()=>{const action=queuePaused?"resume":"pause";$("toggleQueue").disabled=true;try{await request(API+"/queue/"+action,{method:"POST"});await refresh()}catch(e){alert(e.message)}finally{$("toggleQueue").disabled=false}});

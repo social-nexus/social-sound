@@ -475,9 +475,8 @@ def test_local_ai_ui_offers_runtime_uninstall_with_confirmation():
     assert "async function uninstallRuntime(runtime)" in source
     assert 'T("Desinstalar runtime ")' in source
     assert "Desinstalar runtime e excluir arquivos" in source
-    for path in ("ia-roteiros/index.html", "ia-prompts/index.html"):
-        page = (Path(__file__).resolve().parents[1] / "server" / path).read_text(encoding="utf-8")
-        assert 'id="runtime-installed"' in page
+    page = (Path(__file__).resolve().parents[1] / "server" / "ia-config" / "index.html").read_text(encoding="utf-8")
+    assert 'id="runtime-installed"' in page
 
 
 def test_runtime_install_refuses_publish_if_runtime_activated_during_download(monkeypatch, tmp_path):
@@ -992,3 +991,18 @@ def test_local_ai_generate_route_dispatches_to_generation_handler(monkeypatch):
     assert response.json() == {
         "text": "Generated response", "model": "openai/test-model", "provider": "openai"
     }
+
+
+def test_status_flags_gguf_in_shared_library(tmp_path, monkeypatch):
+    library = tmp_path / "IA_MODELS"
+    (library / "LLM").mkdir(parents=True)
+    monkeypatch.setenv("SOCIAL_NEXUS_MODELS_DIR", str(library))
+    monkeypatch.setattr(ia_local, "MODELS_DIR", library / "LLM")
+    status = ia_local.ai_status(local_request("GET"))
+    assert status["shared_library"] is True
+    assert status["models_directory"] == str(library / "LLM")
+
+    monkeypatch.setattr(ia_local, "MODELS_DIR", tmp_path / "private-models")
+    assert ia_local.ai_status(local_request("GET"))["shared_library"] is False
+    monkeypatch.delenv("SOCIAL_NEXUS_MODELS_DIR")
+    assert ia_local.ai_status(local_request("GET"))["shared_library"] is False

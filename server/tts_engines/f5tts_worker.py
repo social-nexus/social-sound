@@ -55,12 +55,21 @@ def main():
         gc.collect()
         if torch.cuda.is_available(): torch.cuda.empty_cache()
         model = load(force_cpu=True)
-    reference_wav = prepare_reference_audio(payload["reference_audio"])
+    # Uma cópia WAV por voz de referência; cada parte pode usar uma voz diferente (Diálogo).
+    prepared = {}
+
+    def reference_for(source):
+        if source not in prepared:
+            prepared[source] = prepare_reference_audio(source)
+        return prepared[source]
+
     try:
-        def render_segments(segments):
+        def render_segments(segments, settings):
             nonlocal model
             pieces = []
             sample_rate = model.target_sample_rate
+            reference_wav = reference_for(settings["reference_audio"])
+            reference_text = settings["reference_text"]
             for segment in segments:
                 if segment["type"] == "pause":
                     pieces.append(np.zeros(int(sample_rate * float(segment["seconds"])), dtype=np.float32))
@@ -70,8 +79,8 @@ def main():
                     continue
                 try:
                     wav, sr, _ = model.infer(
-                        ref_file=str(reference_wav), ref_text=payload["reference_text"],
-                        gen_text=text, nfe_step=int(payload.get("steps", 16)),
+                        ref_file=str(reference_wav), ref_text=reference_text,
+                        gen_text=text, nfe_step=int(settings.get("steps", 16)),
                         speed=1.0, remove_silence=False)
                 except torch.cuda.OutOfMemoryError:
                     if str(model.device).startswith("cpu"):
@@ -81,8 +90,8 @@ def main():
                     torch.cuda.empty_cache()
                     model = load(force_cpu=True)
                     wav, sr, _ = model.infer(
-                        ref_file=str(reference_wav), ref_text=payload["reference_text"],
-                        gen_text=text, nfe_step=int(payload.get("steps", 16)),
+                        ref_file=str(reference_wav), ref_text=reference_text,
+                        gen_text=text, nfe_step=int(settings.get("steps", 16)),
                         speed=1.0, remove_silence=False)
                 sample_rate = int(sr)
                 pieces.append(np.asarray(wav, dtype=np.float32).reshape(-1))
@@ -92,7 +101,7 @@ def main():
 
         jobs = payload.get("parts") or [{"output": payload["output"], "segments": payload["segments"]}]
         for part in jobs:
-            audio, sample_rate = render_segments(part["segments"])
+            audio, sample_rate = render_segments(part["segments"], {**payload, **part})
             output = Path(part["output"]).resolve()
             output.parent.mkdir(parents=True, exist_ok=True)
             temporary = output.with_name(f".{output.stem}.{uuid.uuid4().hex}.tmp.wav")
@@ -102,7 +111,8 @@ def main():
             finally:
                 temporary.unlink(missing_ok=True)
     finally:
-        reference_wav.unlink(missing_ok=True)
+        for path in prepared.values():
+            path.unlink(missing_ok=True)
     return 0
 
 if __name__ == "__main__":

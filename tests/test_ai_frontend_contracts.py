@@ -36,15 +36,46 @@ def test_local_model_removal_preserves_runtime_and_other_models():
     assert 'Espaço liberado:' in source
 
 
-def test_cloud_provider_key_can_be_removed_from_script_and_prompt_workspaces():
+def test_cloud_provider_key_is_managed_only_in_ai_settings():
     app = APP_JS.read_text(encoding="utf-8")
-    scripts = (APP_JS.parents[1] / "ia-roteiros" / "index.html").read_text(encoding="utf-8")
-    prompts = (APP_JS.parents[1] / "ia-prompts" / "index.html").read_text(encoding="utf-8")
+    pages = APP_JS.parents[1]
+    config = (pages / "ia-config" / "index.html").read_text(encoding="utf-8")
     assert 'async function removeProviderKey()' in app
-    assert '$("remove-key").onclick=removeProviderKey' in app
+    assert 'on("remove-key",' in app
     assert 'providersApi+"/key/"+encodeURIComponent(provider)' in app
-    assert 'id="remove-key"' in scripts
-    assert 'id="remove-key"' in prompts
+    assert 'id="remove-key"' in config and 'data-workspace="config"' in config
+    for name in ("ia-roteiros", "ia-prompts"):
+        page = (pages / name / "index.html").read_text(encoding="utf-8")
+        # As abas de geração só escolhem a IA; nada de chave, runtime ou download.
+        assert 'id="ai-choice"' in page and 'id="open-config"' in page
+        assert 'id="remove-key"' not in page and 'id="api-key"' not in page and 'id="models"' not in page
+
+
+def test_generation_pages_bind_only_existing_elements():
+    """A aba Prompts não tem 'Enviar para Narração'; um $("x").onclick em elemento ausente parava o script todo."""
+    import re
+    app = APP_JS.read_text(encoding="utf-8")
+    assert not re.search(r'\$\("[\w-]+"\)\.(onclick|oninput|addEventListener)', app)
+    assert not re.search(r'\$\("send-narration"\)\.classList', app)
+    pages = APP_JS.parents[1]
+    ids_used = set(re.findall(r'on\("([\w-]+)"', app))
+    prompts = (pages / "ia-prompts" / "index.html").read_text(encoding="utf-8")
+    for required in ("generate", "copy-output", "download-output", "ai-choice", "refresh-choices", "open-config"):
+        assert required in ids_used and f'id="{required}"' in prompts
+
+
+def test_choosing_another_local_model_activates_it_before_generating():
+    app = APP_JS.read_text(encoding="utf-8")
+    generate = app.split("async function generate(){", 1)[1].split("async function copyOutput(", 1)[0]
+    assert 'if(p==="local")await ensureLocalModel(model)' in generate
+    assert 'api+"/models/activate"' in app.split("async function ensureLocalModel(", 1)[1].split("function openConfig(", 1)[0]
+
+
+def test_studio_opens_ai_settings_as_its_own_page():
+    studio = (APP_JS.parents[1] / "estudio" / "index.html").read_text(encoding="utf-8")
+    assert '"ia-config":{url:"/ia-config/"}' in studio
+    assert 'e.data.tipo==="ir-para-aba"' in studio
+    assert '</svg>Roteiros<' in studio and "Roteiros e Prompts" not in studio
 
 
 def test_model_delete_confirmation_matches_generation_conflict_behavior():
@@ -93,11 +124,11 @@ def test_narration_queue_static_ui_localizes_to_english():
     assert 'T("Fila ativa")' in source
     assert 'T("Pausar após a atual")' in source
     assert 'T("Adicionada à fila.")' in source
-    assert 'T("Motores com uso comercial permitido")' in source
-    assert 'T("Liberar pesos baixados")' in source
-    assert 'T("Desinstalar e excluir")' in source
-    assert "esc(T(e.notes))" in source
     assert "non-commercial" in source
+    # Catálogo, licenças e desinstalação ficam só na aba Motores de Voz.
+    html = (Path(__file__).resolve().parents[1] / "server" / "narracoes" / "index.html").read_text(encoding="utf-8")
+    assert "Motores de voz e licenças" not in html and 'id="engines"' not in html
+    assert ".filter(e=>e.installed)" in source and 'T("Para usar outros motores, instale-os na aba Motores de Voz.")' in source
 
 
 def test_narration_queue_standalone_language_selector_is_not_duplicated_in_shell():

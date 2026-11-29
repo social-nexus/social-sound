@@ -39,7 +39,7 @@ def test_mark_download_retries_connection_reset_and_completes_atomically(tmp_pat
     assert roteiro.DOWNLOAD["rodando"] is False
 
 
-def test_mark_download_removes_partial_file_after_repeated_failures(tmp_path, monkeypatch):
+def test_mark_download_keeps_partial_file_after_repeated_failures(tmp_path, monkeypatch):
     calls = []
 
     def fake_urlopen(url, timeout):
@@ -70,7 +70,7 @@ def test_mark_download_removes_partial_file_after_repeated_failures(tmp_path, mo
 
     roteiro._baixar()
 
-    assert len(calls) == 4
+    assert len(calls) == 6
     assert not (tmp_path / "mark.bin").exists()
     assert (tmp_path / "mark.bin.baixando").read_bytes() == b"partial"
     assert roteiro.DOWNLOAD["erro"] is not None
@@ -231,3 +231,64 @@ def test_mark_download_resumes_partial_file_with_http_range(tmp_path, monkeypatc
     assert (tmp_path / "mark.bin").read_bytes() == payload
     assert not (tmp_path / "mark.bin.baixando").exists()
     assert roteiro.DOWNLOAD["erro"] is None
+
+def test_mark_dir_prefers_manual_then_shared_library(tmp_path, monkeypatch):
+    monkeypatch.delenv("SOCIAL_SOUND_MARK_DIR", raising=False)
+    monkeypatch.delenv("SOCIAL_NEXUS_MODELS_DIR", raising=False)
+    assert roteiro.mark_dir() == roteiro.LEGACY_MARK_DIR
+
+    monkeypatch.setenv("SOCIAL_NEXUS_MODELS_DIR", str(tmp_path / "IA_MODELS"))
+    assert roteiro.mark_dir() == tmp_path / "IA_MODELS" / "Social-Sound" / "MARK"
+
+    monkeypatch.setenv("SOCIAL_SOUND_MARK_DIR", str(tmp_path / "manual"))
+    assert roteiro.mark_dir() == tmp_path / "manual"
+
+
+def test_legacy_mark_is_moved_to_shared_library_without_redownload(tmp_path):
+    legacy = tmp_path / "server" / "modelos" / "mark"
+    legacy.mkdir(parents=True)
+    (legacy / "tags.json").write_text("[]", encoding="utf-8")
+    (legacy / "mark_int8.onnx").write_bytes(b"onnx-bytes")
+    shared = tmp_path / "IA_MODELS" / "Social-Sound" / "MARK"
+
+    assert roteiro.migrar_mark_legado(legacy, shared) == 2
+
+    assert (shared / "tags.json").read_text(encoding="utf-8") == "[]"
+    assert (shared / "mark_int8.onnx").read_bytes() == b"onnx-bytes"
+    assert not legacy.exists()
+    assert not (tmp_path / "server" / "modelos").exists()
+    assert not list(shared.glob("*.migrando"))
+
+
+def test_legacy_duplicate_is_removed_and_shared_copy_kept(tmp_path):
+    legacy = tmp_path / "legacy"
+    shared = tmp_path / "shared"
+    legacy.mkdir()
+    shared.mkdir()
+    (legacy / "tags.json").write_text("[]", encoding="utf-8")
+    (shared / "tags.json").write_text("[]", encoding="utf-8")
+    (legacy / "mark_int8.onnx").write_bytes(b"old")
+    (shared / "mark_int8.onnx").write_bytes(b"different")
+
+    assert roteiro.migrar_mark_legado(legacy, shared) == 0
+
+    assert not (legacy / "tags.json").exists()
+    # Tamanho diferente: nada é apagado nem sobrescrito.
+    assert (legacy / "mark_int8.onnx").read_bytes() == b"old"
+    assert (shared / "mark_int8.onnx").read_bytes() == b"different"
+
+
+def test_partial_legacy_download_is_carried_over_for_resume(tmp_path):
+    legacy = tmp_path / "legacy"
+    legacy.mkdir()
+    (legacy / "mark_int8.onnx.baixando").write_bytes(b"partial")
+    shared = tmp_path / "shared"
+
+    assert roteiro.migrar_mark_legado(legacy, shared) == 1
+    assert (shared / "mark_int8.onnx.baixando").read_bytes() == b"partial"
+
+
+def test_migration_is_noop_when_paths_match(tmp_path):
+    (tmp_path / "tags.json").write_text("[]", encoding="utf-8")
+    assert roteiro.migrar_mark_legado(tmp_path, tmp_path) == 0
+    assert (tmp_path / "tags.json").exists()

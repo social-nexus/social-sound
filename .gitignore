@@ -10,6 +10,7 @@ node_modules/
 server/voices/
 server/saidas/
 server/presets/
+server/modelos/
 *.wav
 *.mp3
 *.flac
@@ -18,7 +19,8 @@ server/presets/
 # Build local do código-fonte (o resultado vai para server/web, que É versionado)
 web/dist/
 
-# Sistema / editor
+# Sistema / editor (inclui a configuração local do Claude Code, com caminhos desta máquina)
+.claude/
 .DS_Store
 Thumbs.db
 desktop.ini

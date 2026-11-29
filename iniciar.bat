@@ -1,14 +1,16 @@
 @echo off
 chcp 65001 >nul
 call "%~dp0config.bat"
-if defined SOCIAL_NEXUS_MODELS_DIR if not exist "%SOCIAL_NEXUS_MODELS_DIR%" (
-  echo.
-  echo ERRO: A biblioteca compartilhada de modelos nao esta disponivel:
-  echo %SOCIAL_NEXUS_MODELS_DIR%
-  echo Conecte a unidade configurada ou ajuste o armazenamento pelo Social Music Beat.
-  pause
-  exit /b 1
-)
+if not defined SOCIAL_NEXUS_MODELS_DIR goto biblioteca_ok
+if exist "%SOCIAL_NEXUS_MODELS_DIR%" goto biblioteca_ok
+echo.
+echo ERRO: A biblioteca de modelos nao esta disponivel:
+echo %SOCIAL_NEXUS_MODELS_DIR%
+echo Conecte o SSD configurado ou execute configurar_armazenamento.bat para escolher outra pasta.
+pause
+exit /b 1
+:biblioteca_ok
+if not defined SOCIAL_NEXUS_MODELS_DIR echo Dica: execute configurar_armazenamento.bat para guardar os modelos num SSD de sua escolha.
 echo Ligando o Social Sound... (a primeira vez demora um pouco)
 REM Servidor local principal (voz, roteiro, dialogo e legendas)
 cd /d "%~dp0server"

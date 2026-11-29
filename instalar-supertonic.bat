@@ -6,12 +6,13 @@ call "%~dp0config.bat"
 echo ==================================================
 echo  Social Sound - instalacao opcional Supertonic 3
 echo ==================================================
-if defined SOCIAL_NEXUS_MODELS_DIR if not exist "%SOCIAL_NEXUS_MODELS_DIR%" (
-  echo ERRO: a biblioteca compartilhada nao esta disponivel:
-  echo %SOCIAL_NEXUS_MODELS_DIR%
-  if not "%SOCIAL_SOUND_INSTALL_FROM_UI%"=="1" pause
-  exit /b 1
-)
+if not defined SOCIAL_NEXUS_MODELS_DIR goto biblioteca_ok
+if exist "%SOCIAL_NEXUS_MODELS_DIR%" goto biblioteca_ok
+echo ERRO: a biblioteca compartilhada nao esta disponivel:
+echo %SOCIAL_NEXUS_MODELS_DIR%
+if not "%SOCIAL_SOUND_INSTALL_FROM_UI%"=="1" pause
+exit /b 1
+:biblioteca_ok
 if not defined SUPERTONIC_CACHE_DIR (
   echo ERRO: a pasta de modelos Supertonic nao foi configurada.
   if not "%SOCIAL_SOUND_INSTALL_FROM_UI%"=="1" pause

@@ -15,24 +15,32 @@ echo Leia os termos antes de continuar:
 echo https://huggingface.co/k2-fsa/OmniVoice
 echo https://huggingface.co/bosonai/higgs-audio-v2-tokenizer
 echo.
-if not "%SOCIAL_SOUND_INSTALL_FROM_UI%"=="1" (
-  set "CONFIRM="
-  set /p "CONFIRM=Voce leu e aceita as licencas e usara somente para fins nao comerciais? (S/N): "
-  if /i not "%CONFIRM%"=="S" (
-    echo Instalacao cancelada. Nenhuma alteracao foi feita.
-    if not "%SOCIAL_SOUND_INSTALL_FROM_UI%"=="1" pause
-    exit /b 0
-  )
-) else if not "%SOCIAL_SOUND_LICENSE_ACCEPTED%"=="1" (
-  echo ERRO: aceite da licenca nao foi confirmado pela interface.
-  exit /b 1
-)
+REM Sem blocos com parenteses: dentro deles o %CONFIRM% era lido antes da resposta e a
+REM instalacao manual sempre cancelava.
+if "%SOCIAL_SOUND_INSTALL_FROM_UI%"=="1" goto aceite_pela_interface
+set "CONFIRM="
+set /p "CONFIRM=Voce leu e aceita as licencas e usara somente para fins nao comerciais? (S/N): "
+if /i "%CONFIRM%"=="S" goto licenca_aceita
+echo Instalacao cancelada. Nenhuma alteracao foi feita.
+pause
+exit /b 0
+:aceite_pela_interface
+if "%SOCIAL_SOUND_LICENSE_ACCEPTED%"=="1" goto licenca_aceita
+echo ERRO: aceite da licenca nao foi confirmado pela interface.
+exit /b 1
+:licenca_aceita
+echo.
+echo Onde os arquivos ficam:
+echo   Ambiente Python ... %~dp0server\.venvs\omnivoice
+if defined HF_HUB_CACHE echo   Modelos ........... %HF_HUB_CACHE%
+if not defined HF_HUB_CACHE echo   Modelos ........... %USERPROFILE%\.cache\huggingface\hub
 
-if defined SOCIAL_NEXUS_MODELS_DIR if not exist "%SOCIAL_NEXUS_MODELS_DIR%" (
-  echo ERRO: a biblioteca compartilhada nao esta disponivel: %SOCIAL_NEXUS_MODELS_DIR%
-  if not "%SOCIAL_SOUND_INSTALL_FROM_UI%"=="1" pause
-  exit /b 1
-)
+if not defined SOCIAL_NEXUS_MODELS_DIR goto biblioteca_ok
+if exist "%SOCIAL_NEXUS_MODELS_DIR%" goto biblioteca_ok
+echo ERRO: a biblioteca compartilhada nao esta disponivel: %SOCIAL_NEXUS_MODELS_DIR%
+if not "%SOCIAL_SOUND_INSTALL_FROM_UI%"=="1" pause
+exit /b 1
+:biblioteca_ok
 cd /d "%~dp0server"
 if not exist ".venvs\omnivoice\Scripts\python.exe" (
   echo.
@@ -44,11 +52,11 @@ set "OMNI_PY=%~dp0server\.venvs\omnivoice\Scripts\python.exe"
 
 echo.
 echo [2/4] Instalando PyTorch CUDA 12.8 e OmniVoice...
-"%OMNI_PY%" -m pip install --upgrade pip
+"%OMNI_PY%" -m pip install --timeout 60 --retries 10 --upgrade pip
 if errorlevel 1 goto falha
-"%OMNI_PY%" -m pip install "torch==2.8.0" "torchaudio==2.8.0" --index-url https://download.pytorch.org/whl/cu128
+"%OMNI_PY%" -m pip install --timeout 60 --retries 10 "torch==2.8.0" "torchaudio==2.8.0" --index-url https://download.pytorch.org/whl/cu128
 if errorlevel 1 goto falha
-"%OMNI_PY%" -m pip install "omnivoice==0.2.1"
+"%OMNI_PY%" -m pip install --timeout 60 --retries 10 "omnivoice==0.2.1"
 if errorlevel 1 goto falha
 "%OMNI_PY%" -m pip check
 if errorlevel 1 goto falha

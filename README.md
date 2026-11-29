@@ -38,7 +38,7 @@ Tudo roda no seu computador. A internet é usada para baixar runtime/modelos e, 
 ## Instalação (Windows)
 
 1. Baixe este repositório: botão verde **Code → Download ZIP** (ou `git clone`) e extraia numa pasta de fácil acesso, por exemplo `C:\SocialSound`.
-2. Dê duplo clique em `instalar.bat`. Ele cria o ambiente Python e instala tudo de uma vez (motor de voz, aba Roteiro e aba Legendas) e baixa os modelos. **Demora e baixa vários GB.**
+2. Dê duplo clique em `instalar.bat`. Primeiro ele pergunta em que pasta (e em que SSD) guardar os modelos; depois cria o ambiente Python e instala tudo de uma vez (motor de voz, aba Roteiro e aba Legendas) e baixa os modelos. **Demora e baixa vários GB.**
 
 Se algum download falhar, rode o `instalar.bat` de novo: o que já foi baixado não é baixado outra vez.
 
@@ -63,13 +63,34 @@ Se algum download falhar, rode o `instalar.bat` de novo: o que já foi baixado n
 - **Ligar:** Linux: `./iniciar-linux.sh`. Mac: duplo clique em `iniciar-mac.command`. Os servidores rodam em segundo plano e abrem a janela com as abas no Chrome, Edge, Brave ou Chromium, se algum estiver instalado; senão, no navegador padrão. Os logs ficam na pasta `logs`.
 - **Desligar:** Linux: `./parar-linux.sh`. Mac: duplo clique em `parar-mac.command`. Fechar só a janela não desliga os servidores.
 
-## Armazenamento compartilhado de modelos
+## Onde ficam os modelos (biblioteca Social Nexus)
 
-No Windows, o Social Sound reconhece automaticamente a biblioteca central configurada pelo Social Music Beat em `%LOCALAPPDATA%\SocialNexus\model-storage.bat`. O VoxCPM2 usa o cache compartilhado `HuggingFace`; os modelos GGUF da área de IA usam `LLM`; e os caches PyTorch usam `Torch`. Os programas e ambientes Python continuam separados.
+Os pesos de IA ficam numa **biblioteca de modelos** compartilhada com o Social Music Beat. Os programas e os ambientes Python continuam na pasta de cada instalação.
 
-Se a unidade escolhida não estiver conectada, o instalador e o inicializador avisam e param, sem baixar silenciosamente outra cópia para o disco do Windows. Se a biblioteca central não estiver configurada, o Social Sound mantém os caminhos locais padrão.
+- **Um SSD:** instale uma ou as duas ferramentas. O que elas têm em comum (VoxCPM2, Whisper, Qwen/Gemma, cache PyTorch) é baixado uma vez só.
+- **Dois ou mais SSDs:** instale os programas em qualquer unidade e escolha em que SSD os modelos vão ficar. Nada obriga a usar o disco do Windows.
 
-No Linux/macOS, configure `SOCIAL_NEXUS_MODELS_DIR` no ambiente antes de instalar ou iniciar; o `config.sh` direciona os caches para as mesmas subpastas.
+Na primeira instalação, o `instalar.bat` pergunta onde criar a biblioteca. Ele sugere um segundo SSD com espaço livre (por exemplo `D:\IA_MODELS`) e, se não houver, `C:\IA_MODELS`. Se o Social Music Beat já criou a biblioteca, o Social Sound usa a mesma pasta sem perguntar. Modelos antigos que estejam fora dela (`%USERPROFILE%\.cache\huggingface`, `%USERPROFILE%\.cache\torch`, `%LOCALAPPDATA%\SocialSound\models`, `%LOCALAPPDATA%\SocialMusicBeat\models`, `%LOCALAPPDATA%\SocialNexus\Models`) são copiados para a biblioteca e conferidos um a um pelo SHA-256 antes de os originais serem apagados, e só com a sua confirmação. Nenhum arquivo que já existe na biblioteca é sobrescrito.
+
+Para **trocar de SSD** depois, feche as duas ferramentas e execute `configurar_armazenamento.bat`. A biblioteca inteira é movida para a nova pasta, inclusive os modelos do Social Music Beat.
+
+```
+<biblioteca>├── HuggingFace\            compartilhado (VoxCPM2, Whisper, OmniVoice, F5-TTS, Chatterbox)
+├── Torch\                  compartilhado
+├── LLM\                    compartilhado (GGUF Qwen/Gemma e importados)
+├── Narradores\Supertonic3\ Social Sound
+├── Social-Sound\MARK\      Social Sound (acentos da aba Roteiro)
+└── ACE-Step\               Social Music Beat
+```
+
+- Se o SSD da biblioteca não estiver conectado, o instalador e o inicializador avisam e param. Eles nunca baixam uma cópia no disco do Windows por conta própria.
+- Ao excluir um modelo GGUF, a tela avisa que ele pode estar sendo usado pelo Social Music Beat. Desinstalar um motor de voz preserva o cache Hugging Face, a menos que você marque a opção de apagá-lo.
+- O MARK baixado antes na pasta da instalação (`server\modelos\mark`) é movido para a biblioteca quando o Social Sound liga. Para usar outra pasta só para ele, defina `SOCIAL_SOUND_MARK_DIR` no `config.bat`/`config.sh`.
+- Instalações antigas, sem biblioteca, continuam usando os caches padrão do sistema, que as duas ferramentas também compartilham.
+
+No Linux/macOS, exporte `SOCIAL_NEXUS_MODELS_DIR` ou crie `~/.config/social-nexus/model-storage.sh` com `export SOCIAL_NEXUS_MODELS_DIR="/caminho/IA_MODELS"`. O `config.sh` aponta os caches para as mesmas subpastas.
+
+Detalhes técnicos e regras comuns às duas ferramentas: [docs/ARMAZENAMENTO.md](docs/ARMAZENAMENTO.md).
 
 ## Uso diário (Windows)
 
@@ -130,9 +151,9 @@ Formatos:
 
 ### Motores de voz e licenças
 
-O catálogo na aba **Fila de Narrações** separa a licença do código da licença dos pesos do modelo:
+O catálogo na aba **Motores de Voz** separa a licença do código da licença dos pesos do modelo. Os motores instalados aparecem no seletor de motor das abas **Narração**, **Fila de Narrações** e **Diálogo**; as vozes salvas no **Estúdio de Voz** servem para todos os motores que clonam voz.
 
-- **Uso comercial permitido:** VoxCPM2 (código e pesos Apache-2.0); Supertonic 3 (código MIT e pesos OpenRAIL-M, com restrições de uso que precisam ser respeitadas).
+- **Uso comercial permitido:** VoxCPM2 (código e pesos Apache-2.0); Chatterbox Multilingual (código e pesos MIT); Supertonic 3 (código MIT e pesos OpenRAIL-M, com restrições de uso que precisam ser respeitadas).
 - **Uso não comercial:** OmniVoice (código Apache-2.0, pesos CC-BY-NC); F5-TTS (código MIT, pesos CC-BY-NC-4.0).
 
 O VoxCPM2 continua sendo o motor instalado na configuração inicial. O **Supertonic 3** pode ser instalado separadamente pelo arquivo `instalar-supertonic.bat`: ele cria seu próprio ambiente Python, baixa cerca de 400 MB de modelos e disponibiliza 10 vozes predefinidas em 31 idiomas, incluindo português. O Supertonic não oferece clonagem direta de áudio nesta integração; estilos JSON criados/exportados anteriormente podem exigir configuração manual.
@@ -147,10 +168,12 @@ Para clonagem, envie um áudio WAV, FLAC ou OGG de até 25 MB e informe a transc
 
 O **F5-TTS PT-BR** pode ser instalado separadamente por `instalar-f5tts.bat`. A integração usa o código oficial F5-TTS e o checkpoint comunitário [Cataldir/F5-TTS-pt-br](https://huggingface.co/Cataldir/F5-TTS-pt-br), ajustado para português brasileiro. O checkpoint é experimental e não é mantido pelo projeto oficial F5-TTS; a qualidade deve ser avaliada antes de uso em produção. Os pesos são CC-BY-NC-4.0, portanto somente uso não comercial. A instalação cria ambiente Python separado e baixa o checkpoint e o vocoder para o cache compartilhado. A geração usa clonagem com áudio de referência e sua transcrição. Antes da síntese, o programa converte a referência enviada (WAV, FLAC ou OGG) para um WAV temporário, removido ao final do processamento, para evitar depender de codecs externos do FFmpeg nessa etapa.
 
+O **Chatterbox Multilingual** (Resemble AI) pode ser instalado pela aba Motores de Voz ou por `instalar-chatterbox.bat`. Ele cria um ambiente Python próprio (PyTorch 2.6 CUDA) e baixa cerca de 3,2 GB de modelos para o cache Hugging Face compartilhado. Fala 23 idiomas, incluindo português, e clona uma voz a partir de poucos segundos de áudio sem precisar de transcrição; sem referência, usa a voz própria do modelo. Código e pesos são MIT (uso comercial permitido). Cada áudio gerado recebe uma marca d'água inaudível (Perth) que identifica conteúdo criado por IA. Use somente vozes próprias ou autorizadas.
+
 Fontes oficiais: [código OmniVoice](https://github.com/k2-fsa/OmniVoice), [modelo e licença dos pesos](https://huggingface.co/k2-fsa/OmniVoice) e [licença do tokenizer Higgs Audio V2](https://huggingface.co/bosonai/higgs-audio-v2-tokenizer).
 
 
-Fontes oficiais: [VoxCPM2](https://huggingface.co/openbmb/VoxCPM2), [Supertonic 3 e licença](https://huggingface.co/Supertone/supertonic-3), [OmniVoice](https://huggingface.co/k2-fsa/OmniVoice) e [F5-TTS](https://huggingface.co/SWivid/F5-TTS).
+Fontes oficiais: [VoxCPM2](https://huggingface.co/openbmb/VoxCPM2), [Supertonic 3 e licença](https://huggingface.co/Supertone/supertonic-3), [OmniVoice](https://huggingface.co/k2-fsa/OmniVoice), [F5-TTS](https://huggingface.co/SWivid/F5-TTS) e [Chatterbox](https://huggingface.co/ResembleAI/chatterbox).
 
 ## Estrutura do projeto
 

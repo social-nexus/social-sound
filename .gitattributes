@@ -1,6 +1,7 @@
 # Scripts do Windows precisam de CRLF para funcionar corretamente
 *.bat text eol=crlf
 *.cmd text eol=crlf
+*.ps1 text eol=crlf
 
 # Scripts do Linux/macOS precisam de LF (CRLF quebra o #!/usr/bin/env bash)
 *.sh text eol=lf

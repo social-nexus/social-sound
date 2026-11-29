@@ -72,9 +72,12 @@
         <div class="dica">Uma fala por linha, no formato <b>Nome: fala</b>. Linhas sem nome usam a voz do Narrador. Uma linha em branco separa os blocos (pausa maior). Pausas: &lt;pause 1s&gt;. Limite: 200.000 caracteres e 2.000 linhas. <button class="link" id="exemplo">Inserir um exemplo</button></div>
       </section>
       <section class="card">
-        <label class="t">Vozes</label>
+        <label class="t" for="motor">Motor de voz</label>
+        <select id="motor"><option value="voxcpm2">VoxCPM2</option></select>
+        <div class="dica" id="motorDica"></div>
+        <label class="t" style="margin-top:16px">Vozes</label>
         <div id="vozes"></div>
-        <div class="dica">O tom só funciona em vozes sem transcrição (as vozes padrão e as suas clonadas sem transcrição). Personagens sem a marca "é personagem" ficam como texto comum, lido pelo Narrador.</div>
+        <div class="dica">O tom só existe no VoxCPM2 e funciona em vozes sem transcrição (as vozes padrão e as suas clonadas sem transcrição). Personagens sem a marca "é personagem" ficam como texto comum, lido pelo Narrador.</div>
       </section>
     </div>
     <div>
@@ -118,8 +121,14 @@
     "Nome: fala": "Name: line",
     ". Linhas sem nome usam a voz do Narrador. Uma linha em branco separa os blocos (pausa maior). Pausas: <pause 1s>. Limite: 200.000 caracteres e 2.000 linhas.":". Lines without a name use the Narrator voice. A blank line separates blocks (longer pause). Pauses: <pause 1s>. Limit: 200,000 characters and 2,000 lines.",
     "Inserir um exemplo":"Insert example",
-    "Vozes":"Voices",
-    "O tom só funciona em vozes sem transcrição (as vozes padrão e as suas clonadas sem transcrição). Personagens sem a marca \"é personagem\" ficam como texto comum, lido pelo Narrador.":"Tone works only with voices without transcripts (preset voices and your cloned voices without transcripts). Characters without the \"is a character\" marker are treated as plain text and read by the Narrator.",
+    "Vozes":"Voices","Motor de voz":"Voice engine",
+    "O tom só existe no VoxCPM2 e funciona em vozes sem transcrição (as vozes padrão e as suas clonadas sem transcrição). Personagens sem a marca \"é personagem\" ficam como texto comum, lido pelo Narrador.":"Tone exists only in VoxCPM2 and works with voices without transcripts (preset voices and your cloned voices without transcripts). Characters without the \"is a character\" marker are treated as plain text and read by the Narrator.",
+    "Para usar outros motores, instale-os na aba Motores de Voz.":"To use other engines, install them in the Voice Engines tab.",
+    "Usa as vozes salvas no Estúdio de Voz que têm transcrição. Somente uso não comercial.":"Uses Voice Studio voices that have a transcript. Non-commercial use only.",
+    "Usa as vozes salvas no Estúdio de Voz (não precisa de transcrição) ou a voz própria do motor. Uso comercial permitido.":"Uses voices saved in the Voice Studio (no transcript needed) or the engine's built-in voice. Commercial use allowed.",
+    "Usa 10 vozes predefinidas. Não clona voz.":"Uses 10 preset voices. No voice cloning.",
+    "Nenhuma voz serve para este motor. Salve uma voz com transcrição no Estúdio de Voz.":"No voice works with this engine. Save a voice with a transcript in the Voice Studio.",
+    "Voz própria do Chatterbox":"Chatterbox built-in voice","Minhas vozes":"My voices","Vozes padrão":"Preset voices",
     "Opções":"Options",
     "Pausa entre as falas":"Pause between lines",
     "Pausa entre blocos (linha em branco)":"Pause between blocks (blank line)",
@@ -152,21 +161,26 @@
   var voz = { lista: [] };          // [{id, label}]
   var narrador = { voz: "", estilo: "" };
   var personagens = [];             // [{nome, falas, voz, estilo, ativo}]
-  var memoria = {};                 // lembra as escolhas por nome
-  try { memoria = JSON.parse(localStorage.getItem("socialsound:dialogo") || "{}"); } catch (e) {}
+  var memoria = {};                 // lembra as escolhas por nome (uma memória por motor)
+  var dadosVozes = null;
+  function motorAtual() { return $("motor").value || "voxcpm2"; }
+  function chaveMemoria() { return motorAtual() === "voxcpm2" ? "socialsound:dialogo" : "socialsound:dialogo:" + motorAtual(); }
+  function lerMemoria() { try { memoria = JSON.parse(localStorage.getItem(chaveMemoria()) || "{}"); } catch (e) { memoria = {}; } }
+  function T(s) { return UI_LANG === "en" && UI_DIALOGUE_EN[s] ? UI_DIALOGUE_EN[s] : s; }
 
   function chave(s) { return s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim().replace(/\s+/g, " "); }
-  function salvar() { try { localStorage.setItem("socialsound:dialogo", JSON.stringify(memoria)); } catch (e) {} }
+  function salvar() { try { localStorage.setItem(chaveMemoria(), JSON.stringify(memoria)); } catch (e) {} }
+  function valida(id) { return !!id && voz.lista.some(function (v) { return v.id === id; }); }
   function mmss(s) { s = Math.round(s); return String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0"); }
   function mostrarErro(msg) { $("erros").innerHTML = ""; var e = document.createElement("div"); e.className = "erro"; e.textContent = msg; $("erros").appendChild(e); }
 
   function opcoesVoz(sel, atual) {
     sel.innerHTML = "";
     var grupos = { "Minhas vozes": voz.lista.filter(function (v) { return v.id.indexOf("mine:") === 0; }),
-                   "Vozes padrão": voz.lista.filter(function (v) { return v.id.indexOf("preset:") === 0; }) };
+                   "Vozes padrão": voz.lista.filter(function (v) { return v.id.indexOf("mine:") !== 0; }) };
     Object.keys(grupos).forEach(function (g) {
       if (!grupos[g].length) return;
-      var og = document.createElement("optgroup"); og.label = g;
+      var og = document.createElement("optgroup"); og.label = UI_LANG === "en" && UI_DIALOGUE_EN[g] ? UI_DIALOGUE_EN[g] : g;
       grupos[g].forEach(function (v) { var o = document.createElement("option"); o.value = v.id; o.textContent = v.label; og.appendChild(o); });
       sel.appendChild(og);
     });
@@ -187,7 +201,7 @@
       var l = document.createElement("div"); l.className = "linha";
       var sv = document.createElement("select"); opcoesVoz(sv, cfg.voz); sv.onchange = function () { cfg.voz = sv.value; onchange(); };
       var st = document.createElement("select"); opcoesTom(st, cfg.estilo); st.onchange = function () { cfg.estilo = st.value; onchange(); };
-      l.appendChild(sv); l.appendChild(st);
+      l.appendChild(sv); if (motorAtual() === "voxcpm2") l.appendChild(st);
       if (extra && extra.check) {
         var lb = document.createElement("label"); lb.style.fontSize = "12px";
         var ck = document.createElement("input"); ck.type = "checkbox"; ck.checked = cfg.ativo !== false;
@@ -212,7 +226,7 @@
       personagens = r.personagens.map(function (p, i) {
         var k = chave(p.nome), lembrado = memoria[k] || {}, anterior = antigos[k] || {};
         var padrao = voz.lista.length ? voz.lista[(i + 1) % voz.lista.length].id : "";
-        return { nome: p.nome, falas: p.falas, voz: anterior.voz || lembrado.voz || padrao, estilo: anterior.estilo !== undefined ? anterior.estilo : (lembrado.estilo || ""),
+        return { nome: p.nome, falas: p.falas, voz: valida(anterior.voz) ? anterior.voz : valida(lembrado.voz) ? lembrado.voz : padrao, estilo: anterior.estilo !== undefined ? anterior.estilo : (lembrado.estilo || ""),
                  ativo: anterior.ativo !== undefined ? anterior.ativo : (lembrado.ativo !== false) };
       });
       desenhar();
@@ -224,15 +238,55 @@
     detectar();
   };
 
+  // Vozes que cada motor aceita. Os motores opcionais usam as vozes salvas no Estúdio de Voz.
+  function listaDoMotor(motor, d) {
+    var mine = d.mine || [];
+    if (motor === "supertonic3") return ["M1", "M2", "M3", "M4", "M5", "F1", "F2", "F3", "F4", "F5"].map(function (v) { return { id: "supertonic:" + v, label: v }; });
+    if (motor === "chatterbox") return mine.map(function (m) { return { id: "mine:" + m.name, label: m.name }; })
+      .concat([{ id: "chatterbox:padrao", label: T("Voz própria do Chatterbox") }]);
+    if (motor === "omnivoice" || motor === "f5tts") return mine.filter(function (m) { return m.has_transcript; }).map(function (m) { return { id: "mine:" + m.name, label: m.name }; });
+    return mine.map(function (m) { return { id: "mine:" + m.name, label: m.name }; })
+      .concat((d.presets || []).map(function (p) { return { id: "preset:" + p.id, label: p.label }; }));
+  }
+  var DICAS = { omnivoice: "Usa as vozes salvas no Estúdio de Voz que têm transcrição. Somente uso não comercial.",
+                f5tts: "Usa as vozes salvas no Estúdio de Voz que têm transcrição. Somente uso não comercial.",
+                chatterbox: "Usa as vozes salvas no Estúdio de Voz (não precisa de transcrição) ou a voz própria do motor. Uso comercial permitido.",
+                supertonic3: "Usa 10 vozes predefinidas. Não clona voz." };
+  function aplicarMotor() {
+    lerMemoria();
+    voz.lista = dadosVozes ? listaDoMotor(motorAtual(), dadosVozes) : [];
+    var lembrado = memoria["__narrador"] || {};
+    narrador.voz = valida(lembrado.voz) ? lembrado.voz : (voz.lista[0] ? voz.lista[0].id : "");
+    narrador.estilo = motorAtual() === "voxcpm2" ? (lembrado.estilo || "") : "";
+    personagens = [];
+    var dica = DICAS[motorAtual()] || ($("motor").options.length > 1 ? "" : "Para usar outros motores, instale-os na aba Motores de Voz.");
+    if (!voz.lista.length) dica = "Nenhuma voz serve para este motor. Salve uma voz com transcrição no Estúdio de Voz.";
+    $("motorDica").textContent = T(dica);
+    desenhar(); detectar();
+  }
+  async function carregarMotores() {
+    try {
+      var d = await (await fetch("/api/narration/engines")).json();
+      var instalados = (d.engines || []).filter(function (e) { return e.installed; });
+      var sel = $("motor"), antes = sel.value;
+      try { antes = localStorage.getItem("socialsound:dialogo-motor") || antes; } catch (e) {}
+      sel.innerHTML = "";
+      instalados.forEach(function (e) {
+        var o = document.createElement("option"); o.value = e.id;
+        o.textContent = e.name + (e.commercial_use ? "" : (UI_LANG === "en" ? " (non-commercial)" : " (não comercial)"));
+        sel.appendChild(o);
+      });
+      if (!sel.options.length) { var o = document.createElement("option"); o.value = "voxcpm2"; o.textContent = "VoxCPM2"; sel.appendChild(o); }
+      if ([].some.call(sel.options, function (o) { return o.value === antes; })) sel.value = antes;
+    } catch (e) { /* sem catálogo: fica só o VoxCPM2 */ }
+  }
+  $("motor").onchange = function () { try { localStorage.setItem("socialsound:dialogo-motor", motorAtual()); } catch (e) {} aplicarMotor(); };
+
   async function carregarVozes() {
     try {
-      var d = await (await fetch("/voices")).json();
-      voz.lista = d.mine.map(function (m) { return { id: "mine:" + m.name, label: m.name }; })
-        .concat(d.presets.map(function (p) { return { id: "preset:" + p.id, label: p.label }; }));
-      var lembrado = memoria["__narrador"] || {};
-      narrador.voz = lembrado.voz && voz.lista.some(function (v) { return v.id === lembrado.voz; }) ? lembrado.voz : (voz.lista[0] ? voz.lista[0].id : "");
-      narrador.estilo = lembrado.estilo || "";
-      desenhar(); detectar();
+      dadosVozes = await (await fetch("/voices")).json();
+      await carregarMotores();
+      aplicarMotor();
     } catch (e) { $("vozes").textContent = "O servidor de voz não respondeu. Abra o programa pelo iniciar.bat."; }
   }
 
@@ -249,7 +303,7 @@
     inicio = Date.now();
     relogio = setInterval(function () { $("progTxt").dataset.t = mmss((Date.now() - inicio) / 1000); $("progTxt").textContent = ($("progTxt").dataset.m || (UI_LANG==="en"?"Working...":"Trabalhando...")) + "   " + $("progTxt").dataset.t; }, 1000);
     try {
-      var corpo = { texto: $("roteiro").value, narrador: { voz: narrador.voz, estilo: narrador.estilo },
+      var corpo = { texto: $("roteiro").value, motor: motorAtual(), narrador: { voz: narrador.voz, estilo: narrador.estilo },
         personagens: personagens.filter(function (p) { return p.ativo !== false; }).map(function (p) { return { nome: p.nome, voz: p.voz, estilo: p.estilo }; }),
         pausa_falas: parseFloat($("pFalas").value || "0.5"), para_pause: parseFloat($("pBloco").value || "0.8"),
         srt_chars: parseInt($("maxc").value || "42", 10), nome_na_legenda: $("nomeLeg").checked };
@@ -286,6 +340,8 @@
   };
   applyDialogueEnglish();
   carregarVozes();
+  // Voltou de outra aba (ex.: salvou uma voz no Estúdio de Voz ou instalou um motor): atualiza as listas.
+  window.addEventListener("focus", function () { if (!$("gerar").disabled) carregarVozes(); });
 </script>
 </body>
 </html>

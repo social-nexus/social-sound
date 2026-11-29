@@ -9,6 +9,7 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from security_config import LOCAL_HOSTS, LOCAL_ORIGINS, LOCAL_ORIGIN_BYTES
+import voice_reference
 
 BASE = Path(__file__).parent
 VOICES_DIR = BASE / "voices"
@@ -50,6 +51,43 @@ ENGINE_INFERENCE_LOCK = threading.Lock()
 VOICE_UPLOAD_LOCK = threading.Lock()
 
 
+class CpuAudioVAE(torch.nn.Module):
+    """Deixa o codificador de áudio (VAE, 0,35 GB em float32) na CPU.
+
+    Ele só trabalha ao ler a voz de referência e ao montar o áudio final de cada frase. Na GPU,
+    ocupava memória de vídeo o tempo todo; em placas de 6 GB isso empurrava o modelo para a RAM
+    compartilhada do Windows e deixava cada passo da geração bem mais lento.
+    """
+
+    def __init__(self, vae):
+        super().__init__()
+        object.__setattr__(self, "_vae", vae.to("cpu").eval())
+
+    def __getattr__(self, name):
+        try:
+            return super().__getattr__(name)
+        except AttributeError:
+            return getattr(object.__getattribute__(self, "_vae"), name)
+
+    def encode(self, audio, *args, **kwargs):
+        with torch.inference_mode():
+            return self._vae.encode(audio.to("cpu"), *args, **kwargs).to(audio.device)
+
+    def decode(self, latent, *args, **kwargs):
+        with torch.inference_mode():
+            return self._vae.decode(latent.to("cpu"), *args, **kwargs).to(latent.device)
+
+
+def vae_on_cpu() -> bool:
+    """VAE na CPU em placas com menos de 8 GB (ou se VOXCPM_VAE_DEVICE=cpu)."""
+    choice = os.environ.get("VOXCPM_VAE_DEVICE", "auto").strip().lower()
+    if choice in ("cpu", "cuda"):
+        return choice == "cpu"
+    if _device != "cuda" or not torch.cuda.is_available():
+        return False
+    return torch.cuda.get_device_properties(0).total_memory < 8 * 1024**3
+
+
 def get_model():
     global _model
     if _model is None:
@@ -57,6 +95,11 @@ def get_model():
         print(f"Carregando VoxCPM2 em {_device}...")
         # optimize=False evita o torch.compile, que costuma dar problema no Windows
         _model = VoxCPM.from_pretrained("openbmb/VoxCPM2", load_denoiser=False, optimize=False, device=_device)
+        tts = getattr(_model, "tts_model", None)
+        if vae_on_cpu() and isinstance(getattr(tts, "audio_vae", None), torch.nn.Module):
+            tts.audio_vae = CpuAudioVAE(tts.audio_vae)
+            free_gpu_memory()
+            print("Placa com pouca memória de vídeo: codificador de áudio do VoxCPM2 na CPU.")
     return _model
 
 
@@ -66,22 +109,71 @@ def unload_voxcpm2():
     with _lock:
         _model = None
         _device = DEVICE
+        _prompt_cache.clear()
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
 
 
+def free_gpu_memory():
+    """Devolve ao driver a memória que o PyTorch guardou de gerações anteriores.
+
+    Com 6 GB de vídeo o VoxCPM2 fica no limite: memória reservada e não usada empurra parte do
+    modelo para a RAM compartilhada do Windows, e cada passo da geração fica várias vezes mais lento.
+    """
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+
 def run(fn):
-    """Executa fn(model); se faltar memória na GPU, recarrega na CPU e tenta de novo."""
+    """Executa fn(model) na GPU. Se faltar memória, libera e tenta de novo; só então usa a CPU,
+    e apenas para esta tarefa: a próxima volta para a GPU."""
     global _model, _device
     try:
-        return fn(get_model())
-    except torch.cuda.OutOfMemoryError:
-        print("Sem memória na GPU. Mudando para a CPU (mais lento)...")
-        _model, _device = None, "cpu"
-        gc.collect()
-        torch.cuda.empty_cache()
-        return fn(get_model())
+        try:
+            return fn(get_model())
+        except torch.cuda.OutOfMemoryError:
+            print("Pouca memória na GPU. Liberando memória e tentando de novo...")
+            _prompt_cache.clear()
+            free_gpu_memory()
+            try:
+                return fn(get_model())
+            except torch.cuda.OutOfMemoryError:
+                print("Sem memória na GPU. Usando a CPU nesta tarefa (mais lento)...")
+                _model, _device = None, "cpu"
+                _prompt_cache.clear()
+                free_gpu_memory()
+                try:
+                    return fn(get_model())
+                finally:
+                    # A próxima tarefa recarrega o modelo na GPU.
+                    _model, _device = None, DEVICE
+                    _prompt_cache.clear()
+    finally:
+        free_gpu_memory()
+
+
+# Referência de voz já codificada (uma por vez). Antes, o áudio de referência era lido e codificado
+# de novo a cada frase, o que gastava tempo e deixava memória de vídeo reservada.
+_prompt_cache = {}
+
+
+def _voice_prompt_cache(model, ref, transcript):
+    ref = Path(ref)
+    key = (str(ref), ref.stat().st_mtime_ns, transcript or "", id(model))
+    cache = _prompt_cache.get(key)
+    if cache is None:
+        _prompt_cache.clear()
+        with torch.inference_mode():
+            if transcript:
+                cache = model.tts_model.build_prompt_cache(prompt_text=transcript, prompt_wav_path=str(ref),
+                                                           reference_wav_path=str(ref))
+            else:
+                cache = model.tts_model.build_prompt_cache(reference_wav_path=str(ref))
+        free_gpu_memory()  # a codificação do áudio usa muita memória temporária
+        _prompt_cache[key] = cache
+    return cache
 
 
 def synth(model, text, style="", ref=None, transcript=None, seed=None):
@@ -99,6 +191,16 @@ def synth(model, text, style="", ref=None, transcript=None, seed=None):
         torch.manual_seed(seed)
         if torch.cuda.is_available():
             torch.cuda.manual_seed_all(seed)
+    tts = getattr(model, "tts_model", None)
+    if ref and hasattr(tts, "build_prompt_cache") and hasattr(tts, "_generate_with_prompt_cache"):
+        from voxcpm.model.utils import next_and_close
+        prompt_cache = _voice_prompt_cache(model, ref, kw.get("prompt_text"))
+        text_clean = re.sub(r"\s+", " ", t.replace("\n", " "))
+        wav, _, _ = next_and_close(tts._generate_with_prompt_cache(
+            target_text=text_clean, prompt_cache=prompt_cache, min_len=2, max_len=4096,
+            inference_timesteps=STEPS, cfg_value=CFG, retry_badcase=True, retry_badcase_max_times=3,
+            retry_badcase_ratio_threshold=6.0, streaming=False))
+        return np.asarray(wav.squeeze(0).cpu().numpy(), dtype=np.float32).reshape(-1)
     return np.asarray(model.generate(**kw), dtype=np.float32).reshape(-1)
 
 
@@ -234,6 +336,16 @@ async def upload_voice(file: UploadFile = File(...), name: str = Form(""), trans
     try:
         temp.write_bytes(raw)
         if transcript.strip():
+            # O VoxCPM2 trata a transcrição como o texto exato do áudio; outro texto embaralha a narração.
+            try:
+                result = voice_reference.check(temp, transcript.strip())
+            except Exception as error:
+                print(f"Aviso: não foi possível conferir a transcrição: {error}", file=sys.stderr)
+                result = {"ok": True}
+            if not result["ok"]:
+                raise HTTPException(400, "A transcrição não corresponde ao que é falado no áudio. "
+                                         f"O Whisper ouviu: \"{result['heard']}\". Use TRANSCREVER AUTOMATICAMENTE "
+                                         "ou corrija o texto. Se preferir, deixe a transcrição vazia.")
             transcript_temp.write_text(transcript.strip(), encoding="utf-8")
         with ENGINE_INFERENCE_LOCK, _lock, VOICE_UPLOAD_LOCK:
             audio_existed = destination.is_file()
@@ -282,6 +394,30 @@ async def upload_voice(file: UploadFile = File(...), name: str = Form(""), trans
                 backup_file.unlink(missing_ok=True)
 
 
+@app.post("/voices/transcribe")
+async def transcribe_voice(file: UploadFile = File(...), language: str = Form("")):
+    """Transcreve um áudio de referência com o Whisper local, para o Estúdio de Voz."""
+    raw = await file.read(VOICE_UPLOAD_LIMIT + 1)
+    if len(raw) > VOICE_UPLOAD_LIMIT:
+        raise HTTPException(413, "O arquivo de voz deve ter no máximo 50 MB.")
+    if not voice_reference.whisper_available():
+        raise HTTPException(503, "O Whisper não está instalado. Rode o instalar.bat de novo ou digite a transcrição.")
+    temp = VOICES_DIR / f".transcribe.{uuid.uuid4().hex}.upload"
+    try:
+        temp.write_bytes(raw)
+        lang = language.strip().lower()[:2] if language.strip().lower()[:2] in ("pt", "en", "es") else None
+        text = voice_reference.transcribe(temp, lang)
+    except HTTPException:
+        raise
+    except Exception as error:
+        raise HTTPException(500, f"Não foi possível transcrever: {error}")
+    finally:
+        temp.unlink(missing_ok=True)
+    if not text:
+        raise HTTPException(422, "O Whisper não reconheceu fala neste áudio.")
+    return dict(text=text)
+
+
 @app.delete("/voices/{name}")
 def delete_voice(name: str):
     # Serialize deletion with synthesis and upload so an in-use reference cannot
@@ -292,6 +428,7 @@ def delete_voice(name: str):
             raise HTTPException(404, "Voz não encontrada.")
         p.unlink()
         p.with_suffix(".txt").unlink(missing_ok=True)
+        voice_reference.cache_path(p).unlink(missing_ok=True)
         return dict(ok=True)
 
 
@@ -412,10 +549,13 @@ def make_cues(text, start, end, max_chars):
 
 
 @app.post("/tts")
-def tts(text: str = Form(...), voice: str = Form(""), style: str = Form(""), srt_chars: int = Form(42), para_pause: float = Form(0.8)):
+def tts(text: str = Form(...), voice: str = Form(""), style: str = Form(""), srt_chars: int = Form(42), para_pause: float = Form(0.8),
+        engine: str = Form("voxcpm2")):
     kind, _, key = (voice or f"preset:{PRESETS[0]['id']}").partition(":")
     max_chars = max(15, min(srt_chars, 120))
     para_pause = max(0.0, min(para_pause, 5.0))
+    if engine != "voxcpm2":
+        return JSONResponse(tts_outro_motor(text, voice, engine, max_chars, para_pause))
     with ENGINE_INFERENCE_LOCK, _lock:
         def job(model):
             ref, transcript = None, None
@@ -423,8 +563,8 @@ def tts(text: str = Form(...), voice: str = Form(""), style: str = Form(""), srt
                 ref = find_mine(key)
                 if not ref:
                     raise HTTPException(404, "Voz não encontrada.")
-                txt = ref.with_suffix(".txt")
-                transcript = txt.read_text(encoding="utf-8") if txt.exists() else None
+                # Transcrição que não corresponde ao áudio embaralha a narração: é ignorada.
+                transcript = voice_reference.usable_transcript(ref)
             else:
                 ref = ensure_preset(model, preset_by_id(key))
             sr = model.tts_model.sample_rate
@@ -450,6 +590,30 @@ def tts(text: str = Form(...), voice: str = Form(""), style: str = Form(""), srt
 
         data = run(job)
     return JSONResponse(data)
+
+
+def tts_outro_motor(text, voice, engine, max_chars, para_pause):
+    """Aba Narração com um motor opcional (Chatterbox, OmniVoice, F5-TTS, Supertonic): mesmo caminho do Diálogo,
+    com uma voz só. O resultado tem o mesmo formato do VoxCPM2 (áudio em base64 + legendas)."""
+    externos = narration_router.external_engines
+    if engine not in externos["names"]:
+        raise HTTPException(400, "Motor de voz inválido.")
+    if not externos["ready"](engine):
+        raise HTTPException(409, f"{externos['names'][engine]} não está instalado. Instale-o na aba Motores de Voz.")
+    ctx = dict(DIALOGO_CTX, parse_text=lambda t, _pausa: parse_text(t, para_pause))
+    try:
+        dialogo.voz_externa(ctx, engine, voice)
+        opts = {"pausa_falas": 0.0, "para_pause": 0.0, "max_chars": max_chars, "nome_na_legenda": False}
+        sr, out, cues, _ = dialogo._trabalho_externo(ctx, f"tts-{uuid.uuid4().hex[:12]}",
+                                                     [{"nome": None, "texto": text, "par": False}],
+                                                     {"voz": voice, "estilo": ""}, {}, opts, engine)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except RuntimeError as e:  # falha do motor: mostra o motivo na tela, não só "erro 500"
+        raise HTTPException(500, str(e)[:600])
+    buf = io.BytesIO()
+    sf.write(buf, out, sr, format="WAV", subtype="PCM_16")
+    return dict(audio=base64.b64encode(buf.getvalue()).decode("ascii"), cues=cues, duration=round(len(out) / sr, 3))
 
 
 # Integrações de IA local e APIs externas (rotas protegidas para acesso local).
@@ -503,11 +667,12 @@ def run_dialogo(fn):
     with _lock:
         return run(fn)
 
-app.include_router(dialogo.criar_router(dict(
+DIALOGO_CTX = dict(
     lock=ENGINE_INFERENCE_LOCK, run=run_dialogo, synth=synth, tighten=tighten, make_cues=make_cues, parse_text=parse_text,
     split_sentences=split_sentences, ensure_preset=ensure_preset, find_mine=find_mine, preset_by_id=preset_by_id,
-    saidas=SAIDAS,
-)))
+    saidas=SAIDAS, unload_engine=unload_voxcpm2, external=narration_router.external_engines,
+)
+app.include_router(dialogo.criar_router(DIALOGO_CTX))
 # Áudios da fila ficam no diretório de dados do usuário, fora da pasta do programa.
 NARRACAO_AUDIO_DIR = SOCIAL_SOUND_DATA_ROOT / "narracoes"
 NARRACAO_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
@@ -532,7 +697,7 @@ if AI_ASSETS.is_dir():
 MOTORES_WEB = BASE / "motores"
 if MOTORES_WEB.is_dir():
     app.mount("/motores", StaticFiles(directory=str(MOTORES_WEB), html=True), name="motores")
-for route_name in ("ia-roteiros", "ia-prompts"):
+for route_name in ("ia-roteiros", "ia-prompts", "ia-config"):
     workspace = BASE / route_name
     if workspace.is_dir():
         app.mount("/" + route_name, StaticFiles(directory=str(workspace), html=True), name=route_name)

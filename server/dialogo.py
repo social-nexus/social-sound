@@ -5,9 +5,11 @@ não foi configurado como personagem) usam a voz do narrador. Tudo é gerado fal
 """
 import os
 import re
+import shutil
 import threading
 import time
 import uuid
+from pathlib import Path
 
 import numpy as np
 import soundfile as sf
@@ -85,8 +87,9 @@ def _referencia(ctx, model, voz, cache):
         ref = ctx["find_mine"](nome)
         if not ref:
             raise ValueError(f"A voz '{nome}' não foi encontrada.")
-        txt = ref.with_suffix(".txt")
-        cache[voz] = (ref, txt.read_text(encoding="utf-8") if txt.exists() else None)
+        # Transcrição que não corresponde ao áudio embaralha a fala no VoxCPM2: é ignorada.
+        import voice_reference
+        cache[voz] = (ref, voice_reference.usable_transcript(ref))
     elif tipo == "preset":
         cache[voz] = (ctx["ensure_preset"](model, ctx["preset_by_id"](nome)), None)
     else:
@@ -94,67 +97,190 @@ def _referencia(ctx, model, voz, cache):
     return cache[voz]
 
 
-def _trabalho(ctx, jid, falas, narrador, personagens, opts):
+SUPERTONIC_VOZES = {"M1", "M2", "M3", "M4", "M5", "F1", "F2", "F3", "F4", "F5"}
+# Motores que precisam do texto exato da gravação de referência para clonar a voz.
+PRECISAM_TRANSCRICAO = {"omnivoice", "f5tts"}
+
+
+def voz_externa(ctx, motor, voz):
+    """Configuração da voz para um motor opcional (vai em cada parte do pedido ao worker)."""
+    tipo, _, nome = voz.partition(":")
+    if motor == "supertonic3":
+        if tipo != "supertonic" or nome not in SUPERTONIC_VOZES:
+            raise ValueError("Escolha uma das vozes predefinidas do Supertonic 3.")
+        return {"voice": nome}
+    if motor == "chatterbox" and voz == "chatterbox:padrao":
+        return {"mode": "auto", "reference_audio": ""}
+    if tipo != "mine":
+        raise ValueError("Este motor usa as vozes salvas no Estúdio de Voz.")
+    ref = ctx["find_mine"](nome)
+    if not ref:
+        raise ValueError(f"A voz '{nome}' não foi encontrada.")
+    cfg = {"mode": "clone", "reference_audio": str(ref)}
+    if motor in PRECISAM_TRANSCRICAO:
+        import voice_reference
+        transcricao = voice_reference.usable_transcript(ref)
+        if not transcricao:
+            raise ValueError(f"A voz '{nome}' não tem uma transcrição que corresponda ao áudio. Abra o Estúdio de Voz, "
+                             "use TRANSCREVER AUTOMATICAMENTE e salve a voz de novo.")
+        cfg["reference_text"] = transcricao
+    return cfg
+
+
+def _trabalho_externo(ctx, jid, falas, narrador, personagens, opts, motor):
+    """Motores opcionais: um trecho por arquivo, todos numa execução só do worker, depois tudo é juntado na ordem."""
+    externos = ctx["external"]
+    pasta = ctx["saidas"] / f".{jid}_partes"
+    try:
+        vozes, roteiro, partes = {}, [], []
+        for i, f in enumerate(falas):
+            cfg = (personagens.get(chave(f["nome"])) if f["nome"] else None) or narrador
+            if cfg["voz"] not in vozes:
+                vozes[cfg["voz"]] = voz_externa(ctx, motor, cfg["voz"])
+            if i > 0:
+                gap = max(opts["pausa_falas"], opts["para_pause"] if f["par"] else 0.0)
+                if gap > 0:
+                    roteiro.append(("pausa", gap))
+            roteiro.append(("inicio", i))
+            for tipo, v in ctx["parse_text"](f["texto"], 0.0):
+                if tipo == "pause":
+                    roteiro.append(("pausa", float(v)))
+                    continue
+                for trecho in ctx["split_sentences"](v) if v else []:
+                    roteiro.append(("trecho", len(partes)))
+                    partes.append({"output": str(pasta / f"{len(partes):04d}.wav"), "texto": trecho,
+                                   "segments": [{"type": "text", "text": trecho}], **vozes[cfg["voz"]]})
+            roteiro.append(("fim", i))
+        if not partes:
+            raise ValueError("Não há texto para narrar.")
+        total = len(partes)
+        _job_update(jid, total=total, atual=0, msg=f"Carregando {externos['names'][motor]} (na primeira vez demora alguns minutos)...")
+
+        pronto = threading.Event()
+
+        def acompanhar():  # o worker grava um arquivo por trecho: a barra anda conforme eles aparecem
+            while not pronto.wait(1.5):
+                feitos = sum(1 for p in partes if Path(p["output"]).is_file())
+                if feitos:
+                    _job_update(jid, atual=feitos, msg=f"Trecho {min(feitos + 1, total)} de {total}")
+
+        threading.Thread(target=acompanhar, daemon=True).start()
+        try:
+            with ctx["lock"]:
+                if ctx.get("unload_engine"):
+                    ctx["unload_engine"]()  # libera a placa de vídeo do VoxCPM2 para o outro motor
+                pedido = [{k: v for k, v in p.items() if k != "texto"} for p in partes]
+                externos["run_parts"](motor, {"language": "pt"}, pedido, pasta)
+        finally:
+            pronto.set()
+
+        sr, pecas, cues, info, pos, inicio, primeiro, fala = None, [], [], [], 0.0, 0.0, True, None
+        audios = []
+        for p in partes:
+            wav, taxa = sf.read(p["output"], dtype="float32", always_2d=True)
+            if sr is None:
+                sr = int(taxa)
+            elif int(taxa) != sr:
+                raise RuntimeError("O motor gerou trechos com taxas de amostragem diferentes.")
+            audios.append(ctx["tighten"](wav.mean(axis=1), sr))
+        for tipo, v in roteiro:
+            if tipo == "pausa":
+                silencio = np.zeros(int(sr * v), dtype=np.float32)
+                pecas.append(silencio)
+                pos += len(silencio) / sr
+            elif tipo == "inicio":
+                inicio, primeiro, fala = pos, True, falas[v]
+            elif tipo == "fim":
+                info.append({"nome": falas[v]["nome"], "inicio": round(inicio, 3), "fim": round(pos, 3)})
+            else:
+                wav, f = audios[v], fala
+                dur = len(wav) / sr
+                novas = ctx["make_cues"](partes[v]["texto"], pos, pos + dur, opts["max_chars"])
+                if primeiro and novas and opts["nome_na_legenda"] and f["nome"]:
+                    novas[0]["text"] = f"{f['nome']}: {novas[0]['text']}"
+                primeiro = False
+                cues += novas
+                pecas.append(wav)
+                pos += dur
+        return sr, np.concatenate(pecas), cues, info
+    finally:
+        shutil.rmtree(pasta, ignore_errors=True)
+
+
+def _trabalho(ctx, jid, falas, narrador, personagens, opts, motor="voxcpm2"):
     try:
         n = len(falas)
         _job_update(jid, total=n)
-
-        def work(model):
-            sr = model.tts_model.sample_rate
-            cache, pecas, cues, info, pos = {}, [], [], [], 0.0
-            for i, f in enumerate(falas):
-                _job_update(jid, atual=i, msg=f"Fala {i + 1} de {n}: {f['nome'] or 'Narrador'}")
-                cfg = personagens.get(chave(f["nome"])) if f["nome"] else None
-                cfg = cfg or narrador
-                ref, transcript = _referencia(ctx, model, cfg["voz"], cache)
-                if i > 0:
-                    gap = max(opts["pausa_falas"], opts["para_pause"] if f["par"] else 0.0)
-                    if gap > 0:
-                        silencio = np.zeros(int(sr * gap), dtype=np.float32)
-                        pecas.append(silencio)
-                        pos += len(silencio) / sr
-                inicio, primeiro = pos, True
-                for tipo, v in ctx["parse_text"](f["texto"], 0.0):
-                    if tipo == "pause":
-                        silencio = np.zeros(int(sr * v), dtype=np.float32)
-                        pecas.append(silencio)
-                        pos += len(silencio) / sr
-                        continue
-                    for trecho in ctx["split_sentences"](v) if v else []:
-                        wav = ctx["tighten"](ctx["synth"](model, trecho, style=cfg["estilo"], ref=ref, transcript=transcript), sr)
-                        dur = len(wav) / sr
-                        novas = ctx["make_cues"](trecho, pos, pos + dur, opts["max_chars"])
-                        if primeiro and novas and opts["nome_na_legenda"] and f["nome"]:
-                            novas[0]["text"] = f"{f['nome']}: {novas[0]['text']}"
-                        primeiro = False
-                        cues += novas
-                        pecas.append(wav)
-                        pos += dur
-                info.append({"nome": f["nome"], "inicio": round(inicio, 3), "fim": round(pos, 3)})
-            if not pecas:
-                raise ValueError("Não há texto para narrar.")
-            return sr, np.concatenate(pecas), cues, info
-
-        _job_update(jid, msg="Carregando o modelo de voz (na primeira vez demora alguns minutos)...")
-        with ctx["lock"]:
-            sr, saida, cues, info = ctx["run"](work)
-        duracao = len(saida) / sr
-        srt = montar_srt([{"texto": c["text"]} for c in cues], [c["start"] for c in cues], [c["end"] for c in cues], duracao)
-        caminho = ctx["saidas"] / f"{jid}.wav"
-        temp_audio = caminho.with_name(f".{jid}.{uuid.uuid4().hex}.tmp.wav")
-        try:
-            sf.write(str(temp_audio), saida, sr, subtype="PCM_16")
-            info_wav = sf.info(str(temp_audio))
-            if info_wav.frames <= 0 or info_wav.samplerate < 8000 or info_wav.channels not in (1, 2):
-                raise RuntimeError("O WAV temporário do diálogo não passou na validação.")
-            os.replace(temp_audio, caminho)
-        finally:
-            temp_audio.unlink(missing_ok=True)
-        _job_update(jid, status="pronto", atual=n, msg="Pronto.", audio=f"/saidas/{jid}.wav", srt=srt, falas=info, duracao=round(duracao, 1))
+        if motor != "voxcpm2":
+            sr, saida, cues, info = _trabalho_externo(ctx, jid, falas, narrador, personagens, opts, motor)
+            n = len(info)
+        else:
+            sr, saida, cues, info = _trabalho_voxcpm(ctx, jid, falas, narrador, personagens, opts)
+        _gravar(ctx, jid, n, sr, saida, cues, info)
     except HTTPException as e:
         _job_update(jid, status="erro", msg=str(e.detail)[:400])
     except Exception as e:  # noqa: BLE001
         _job_update(jid, status="erro", msg=f"{type(e).__name__}: {e}"[:400])
+
+
+def _trabalho_voxcpm(ctx, jid, falas, narrador, personagens, opts):
+    n = len(falas)
+
+    def work(model):
+        sr = model.tts_model.sample_rate
+        cache, pecas, cues, info, pos = {}, [], [], [], 0.0
+        for i, f in enumerate(falas):
+            _job_update(jid, atual=i, msg=f"Fala {i + 1} de {n}: {f['nome'] or 'Narrador'}")
+            cfg = personagens.get(chave(f["nome"])) if f["nome"] else None
+            cfg = cfg or narrador
+            ref, transcript = _referencia(ctx, model, cfg["voz"], cache)
+            if i > 0:
+                gap = max(opts["pausa_falas"], opts["para_pause"] if f["par"] else 0.0)
+                if gap > 0:
+                    silencio = np.zeros(int(sr * gap), dtype=np.float32)
+                    pecas.append(silencio)
+                    pos += len(silencio) / sr
+            inicio, primeiro = pos, True
+            for tipo, v in ctx["parse_text"](f["texto"], 0.0):
+                if tipo == "pause":
+                    silencio = np.zeros(int(sr * v), dtype=np.float32)
+                    pecas.append(silencio)
+                    pos += len(silencio) / sr
+                    continue
+                for trecho in ctx["split_sentences"](v) if v else []:
+                    wav = ctx["tighten"](ctx["synth"](model, trecho, style=cfg["estilo"], ref=ref, transcript=transcript), sr)
+                    dur = len(wav) / sr
+                    novas = ctx["make_cues"](trecho, pos, pos + dur, opts["max_chars"])
+                    if primeiro and novas and opts["nome_na_legenda"] and f["nome"]:
+                        novas[0]["text"] = f"{f['nome']}: {novas[0]['text']}"
+                    primeiro = False
+                    cues += novas
+                    pecas.append(wav)
+                    pos += dur
+            info.append({"nome": f["nome"], "inicio": round(inicio, 3), "fim": round(pos, 3)})
+        if not pecas:
+            raise ValueError("Não há texto para narrar.")
+        return sr, np.concatenate(pecas), cues, info
+
+    _job_update(jid, msg="Carregando o modelo de voz (na primeira vez demora alguns minutos)...")
+    with ctx["lock"]:
+        return ctx["run"](work)
+
+
+def _gravar(ctx, jid, n, sr, saida, cues, info):
+    duracao = len(saida) / sr
+    srt = montar_srt([{"texto": c["text"]} for c in cues], [c["start"] for c in cues], [c["end"] for c in cues], duracao)
+    caminho = ctx["saidas"] / f"{jid}.wav"
+    temp_audio = caminho.with_name(f".{jid}.{uuid.uuid4().hex}.tmp.wav")
+    try:
+        sf.write(str(temp_audio), saida, sr, subtype="PCM_16")
+        info_wav = sf.info(str(temp_audio))
+        if info_wav.frames <= 0 or info_wav.samplerate < 8000 or info_wav.channels not in (1, 2):
+            raise RuntimeError("O WAV temporário do diálogo não passou na validação.")
+        os.replace(temp_audio, caminho)
+    finally:
+        temp_audio.unlink(missing_ok=True)
+    _job_update(jid, status="pronto", atual=n, total=n, msg="Pronto.", audio=f"/saidas/{jid}.wav", srt=srt, falas=info, duracao=round(duracao, 1))
 
 
 def limpar_antigas(pasta, dias=14):
@@ -198,7 +324,20 @@ def criar_router(ctx):
                 personagens[chave(str(p["nome"]))] = {"voz": str(p["voz"]), "estilo": str(p.get("estilo", "")).strip()}
         if len(personagens) > 100:
             raise HTTPException(413, "O diálogo excede o limite de 100 personagens configurados.")
+        motor = str(dados.get("motor") or "voxcpm2")
+        externos = ctx.get("external") or {}
+        if motor != "voxcpm2":
+            if motor not in externos.get("names", {}):
+                raise HTTPException(400, "Motor de voz inválido.")
+            if not externos["ready"](motor):
+                raise HTTPException(409, f"{externos['names'][motor]} não está instalado. Instale-o na aba Motores de Voz.")
         for cfg in [narrador, *personagens.values()]:  # confere as vozes antes de começar
+            if motor != "voxcpm2":
+                try:
+                    voz_externa(ctx, motor, cfg["voz"])
+                except ValueError as e:
+                    raise HTTPException(400, str(e))
+                continue
             tipo, _, nome = cfg["voz"].partition(":")
             if tipo == "mine" and not ctx["find_mine"](nome):
                 raise HTTPException(404, f"A voz '{nome}' não foi encontrada.")
@@ -225,7 +364,7 @@ def criar_router(ctx):
         jid = uuid.uuid4().hex[:16]
         with JOBS_LOCK:
             JOBS[jid] = {"status": "rodando", "msg": "Começando...", "atual": 0, "total": len(falas), "t": time.time()}
-        threading.Thread(target=_trabalho, args=(ctx, jid, falas, narrador, personagens, opts), daemon=True).start()
+        threading.Thread(target=_trabalho, args=(ctx, jid, falas, narrador, personagens, opts, motor), daemon=True).start()
         return {"job": jid}
 
     @router.get("/api/dialogo/job/{jid}")

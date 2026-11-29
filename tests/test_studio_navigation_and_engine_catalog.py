@@ -14,6 +14,7 @@ def test_studio_has_separate_voice_engine_and_ai_configuration_tabs():
     assert 'url:"/motores/"' in html
     assert 'id="t-ia-config"' in html
     assert 'url:"/ia-roteiros/"' in html
+    assert 'url:"/ia-config/"' in html
     assert "Inteligência Artificial" in html
     assert "Produção" in html
     assert "</nav>><div" not in html
@@ -94,7 +95,9 @@ def test_main_narration_page_supports_english_ui():
     source = app.read_text(encoding="utf-8")
     assert 'get("lang") === "en"' in source
     assert 'T("Narração e clonagem de voz")' in source
-    assert 'T("Clonar minha voz")' in source
+    # Gravar/importar voz agora é só no Estúdio de Voz; a Narração leva até lá.
+    assert "{/* Clonar minha voz */}" not in source and "handleVoiceUpload" not in source
+    assert 'aba: "estudio-voz"' in source and 'T("Abrir Estúdio de Voz")' in source
     assert "T('GERAR ÁUDIO')" in source
     assert 'T("Gerar legenda SRT junto com o áudio")' in source
 

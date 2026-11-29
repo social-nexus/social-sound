@@ -8,7 +8,9 @@ PAGE = ROOT / "server" / "motores" / "index.html"
 def test_optional_engine_install_api_is_allowlisted_and_license_gated():
     source = API.read_text(encoding="utf-8")
     assert 'router.post("/engines/{engine_id}/install")' in source
-    assert 'engine_id not in {"supertonic3", "omnivoice", "f5tts"}' in source
+    assert "if engine_id not in EXTERNAL_ENGINES:" in source
+    for engine in ("supertonic3", "omnivoice", "f5tts", "chatterbox"):
+        assert f'"{engine}": (' in source  # lista fechada de motores instaláveis
     assert 'if not accepted:' in source
     assert 'payload.get("license_accepted") is True' in source
     assert 'payload.get("non_commercial_ack") is not True' in source
@@ -29,7 +31,7 @@ def test_engine_catalog_ui_calls_install_api_and_requires_acknowledgments():
 
 
 def test_optional_engine_bat_scripts_support_noninteractive_ui_install():
-    for name in ("instalar-supertonic.bat", "instalar-omnivoice.bat", "instalar-f5tts.bat"):
+    for name in ("instalar-supertonic.bat", "instalar-omnivoice.bat", "instalar-f5tts.bat", "instalar-chatterbox.bat"):
         script = (ROOT / name).read_text(encoding="utf-8")
         assert "SOCIAL_SOUND_INSTALL_FROM_UI" in script
     for name in ("instalar-omnivoice.bat", "instalar-f5tts.bat"):
@@ -50,9 +52,9 @@ def test_engine_install_api_releases_lock_when_thread_start_fails():
     assert "Não foi possível iniciar o processo de instalação." in source
 
 
-def test_narration_queue_catalog_shows_optional_tokenizer_license_link():
-    source = (ROOT / "server" / "narracoes" / "app.js").read_text(encoding="utf-8")
-    assert "e.tokenizer_url" in source
+def test_engine_catalog_shows_optional_tokenizer_license_link():
+    source = (ROOT / "server" / "motores" / "index.html").read_text(encoding="utf-8")
+    assert "tokenizer_url" in source
     assert "Licença tokenizer" in source
 
 
@@ -74,22 +76,14 @@ def test_optional_voice_engines_have_safe_uninstall_controls():
     assert 'Pode afetar outros aplicativos' in page or 'outros aplicativos' in page
 
 
-def test_narration_workspace_also_exposes_optional_engine_uninstall():
-    source = (ROOT / "server" / "narracoes" / "app.js").read_text(encoding="utf-8")
-    assert "data-uninstall-engine=\"'+esc(e.id)+'\"" in source
-    assert '"voxcpm2"].includes(e.id)' in source
-    assert 'async function uninstallEngine(id)' in source
-    assert 'API+"/engines/"+id' in source
-    assert 'delete_shared_cache:deleteShared' in source
+def test_engine_uninstall_lives_only_in_voice_engines_tab():
+    queue = (ROOT / "server" / "narracoes" / "app.js").read_text(encoding="utf-8")
+    assert "uninstallEngine" not in queue and "data-uninstall-engine" not in queue
 
 
 def test_voxcpm2_weight_cleanup_is_available_in_both_voice_workspaces():
     motor = (ROOT / "server" / "motores" / "index.html").read_text(encoding="utf-8")
-    narration = (ROOT / "server" / "narracoes" / "app.js").read_text(encoding="utf-8")
     assert 'Liberar pesos baixados' in motor
-    assert 'Liberar pesos baixados' in narration
-    assert 'O motor continuará integrado' in narration
-    assert 'O motor continuará integrado' not in motor or 'Descarregar o VoxCPM2' in motor
 
 
 def test_voice_engine_catalog_supports_english_ui_and_dynamic_labels():

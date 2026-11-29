@@ -80,6 +80,11 @@ def _terminate_process_tree(process):
         pass
 
 
+def installer_command_line(script_path: Path) -> str:
+    """Comando do cmd.exe que executa um instalador .bat, inclusive em pastas com espaços."""
+    return f'cmd.exe /d /s /c "chcp 65001 >nul & call "{script_path}""'
+
+
 def _run_worker_process(command, *, timeout, env):
     """Run a model worker in an isolated process group and reap it on timeout."""
     process = subprocess.Popen(
@@ -113,7 +118,7 @@ class EnqueueRequest(BaseModel):
     style: str = Field(default="", max_length=500)
     target_seconds: int = Field(default=60, ge=15, le=300)
     chars_per_minute: int = Field(default=850, ge=300, le=1500)
-    engine: str = Field(default="voxcpm2", pattern="^(voxcpm2|supertonic3|omnivoice|f5tts)$")
+    engine: str = Field(default="voxcpm2", pattern="^(voxcpm2|supertonic3|omnivoice|f5tts|chatterbox)$")
     mode: str = Field(default="auto", pattern="^(auto|clone|design)$")
     reference_audio: str = Field(default="", max_length=1000)
     reference_text: str = Field(default="", max_length=5000)
@@ -345,6 +350,56 @@ def create_narration_router(*, lock, run, synth, ensure_preset, preset_by_id,
         )
 
 
+    def chatterbox_python() -> Path:
+        configured = os.environ.get("SOCIAL_SOUND_CHATTERBOX_PYTHON")
+        if configured:
+            return Path(configured).expanduser()
+        root = Path(__file__).resolve().parent / ".venvs" / "chatterbox"
+        return root / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+
+    def chatterbox_ready() -> bool:
+        python = chatterbox_python()
+        cache = Path(os.environ.get("HF_HUB_CACHE", Path(os.environ.get("HF_HOME", Path.home() / ".cache" / "huggingface")) / "hub"))
+        snapshots = cache / "models--ResembleAI--chatterbox" / "snapshots"
+        package_dir = python.parent.parent / ("Lib/site-packages/chatterbox" if os.name == "nt" else "lib/python3.11/site-packages/chatterbox")
+        required = ("ve.pt", "t3_mtl23ls_v2.safetensors", "s3gen.pt", "grapheme_mtl_merged_expanded_v1.json", "conds.pt")
+        return (
+            python.is_file() and package_dir.is_dir() and snapshots.is_dir()
+            and any(s.is_dir() and all((s / n).is_file() and (s / n).stat().st_size > 0 for n in required)
+                    for s in snapshots.iterdir())
+        )
+
+    EXTERNAL_ENGINES = {
+        "supertonic3": ("Supertonic 3", supertonic_ready, supertonic_python, "supertonic_worker.py", "instalar-supertonic.bat"),
+        "omnivoice": ("OmniVoice", omnivoice_ready, omnivoice_python, "omnivoice_worker.py", "instalar-omnivoice.bat"),
+        "f5tts": ("F5-TTS PT-BR", f5tts_ready, f5tts_python, "f5tts_worker.py", "instalar-f5tts.bat"),
+        "chatterbox": ("Chatterbox Multilingual", chatterbox_ready, chatterbox_python, "chatterbox_worker.py", "instalar-chatterbox.bat"),
+    }
+
+    def engine_ready(engine: str) -> bool:
+        return engine == "voxcpm2" or (engine in EXTERNAL_ENGINES and EXTERNAL_ENGINES[engine][1]())
+
+    def run_engine_parts(engine: str, base: dict, parts: list, workdir: Path, timeout: int = 7200):
+        """Executa um motor externo uma vez para várias partes; cada parte pode trazer a própria voz."""
+        name, ready, python, worker, installer = EXTERNAL_ENGINES[engine]
+        if not ready():
+            raise RuntimeError(f"{name} não está instalado. Instale-o na aba Motores de Voz.")
+        env = os.environ.copy()
+        if engine == "supertonic3":
+            env["SUPERTONIC_CACHE_DIR"] = str(supertonic_cache())
+        workdir.mkdir(parents=True, exist_ok=True)
+        request_file = workdir / f".{engine}_{uuid.uuid4().hex}.json"
+        try:
+            request_file.write_text(json.dumps({**base, "parts": parts}, ensure_ascii=False), encoding="utf-8")
+            result = _run_worker_process(
+                [str(python()), str(Path(__file__).resolve().parent / "tts_engines" / worker), str(request_file)],
+                timeout=timeout, env=env)
+            if result.returncode != 0:
+                detail = (result.stderr or result.stdout or "Falha sem detalhes")[-1200:]
+                raise RuntimeError(f"Falha na geração com {name}: {detail}")
+        finally:
+            request_file.unlink(missing_ok=True)
+
     def external_segments(text: str):
         segments = []
         for segment_type, value in parse_text(text):
@@ -392,6 +447,18 @@ def create_narration_router(*, lock, run, synth, ensure_preset, preset_by_id,
                 raise RuntimeError("Informe a transcrição do áudio de referência.")
             python, worker, prefix = f5tts_python(), "f5tts_worker.py", ".f5tts_"
             base = {"reference_audio": str(candidate), "reference_text": reference_text, "steps": 16}
+        elif engine == "chatterbox":
+            if not chatterbox_ready():
+                raise RuntimeError("Chatterbox não está instalado. Instale-o na aba Motores de Voz.")
+            mode = settings.get("mode", "auto")
+            reference_audio = ""
+            if mode == "clone":
+                candidate = Path(settings.get("reference_audio", "")).resolve()
+                if reference_dir.resolve() not in candidate.parents or not candidate.is_file():
+                    raise RuntimeError("O áudio de referência não foi encontrado na pasta segura do Social Sound.")
+                reference_audio = str(candidate)
+            python, worker, prefix = chatterbox_python(), "chatterbox_worker.py", ".chatterbox_"
+            base = {"mode": mode, "reference_audio": reference_audio}
         else:
             raise RuntimeError("Motor externo não reconhecido.")
 
@@ -501,8 +568,9 @@ def create_narration_router(*, lock, run, synth, ensure_preset, preset_by_id,
                 ref = find_mine(key)
                 if not ref:
                     raise RuntimeError("A voz salva não foi encontrada.")
-                transcript_file = ref.with_suffix(".txt")
-                transcript = transcript_file.read_text(encoding="utf-8") if transcript_file.exists() else None
+                # Transcrição que não corresponde ao áudio embaralha a narração: é ignorada.
+                import voice_reference
+                transcript = voice_reference.usable_transcript(ref)
             elif kind == "preset":
                 ref = ensure_preset(model, preset_by_id(key))
                 transcript = None
@@ -569,6 +637,8 @@ def create_narration_router(*, lock, run, synth, ensure_preset, preset_by_id,
             raise RuntimeError("OmniVoice não está instalado ou está incompleto.")
         if engine_id == "f5tts" and not f5tts_ready():
             raise RuntimeError("F5-TTS não está instalado ou está incompleto.")
+        if engine_id == "chatterbox" and not chatterbox_ready():
+            raise RuntimeError("Chatterbox não está instalado ou está incompleto.")
 
     def worker_loop():
         # Shutdown stops the worker from claiming new jobs; an active job is
@@ -587,7 +657,7 @@ def create_narration_router(*, lock, run, synth, ensure_preset, preset_by_id,
                     check_job_engine_available(job)
                     if job.get("engine") != "voxcpm2" and unload_engine is not None:
                         unload_engine()
-                    if job.get("engine") in {"omnivoice", "f5tts"}:
+                    if job.get("engine") in {"omnivoice", "f5tts", "chatterbox"}:
                         render_external_job(job, folder)
                     else:
                         for index, part in enumerate(job["parts"]):
@@ -655,7 +725,7 @@ def create_narration_router(*, lock, run, synth, ensure_preset, preset_by_id,
     router.add_event_handler("shutdown", shutdown_engine_installer)
 
     def run_engine_installer(engine_id: str, job_id: str, license_accepted: bool):
-        scripts = {"supertonic3": "instalar-supertonic.bat", "omnivoice": "instalar-omnivoice.bat", "f5tts": "instalar-f5tts.bat"}
+        scripts = {key: value[4] for key, value in EXTERNAL_ENGINES.items()}
         script_path = Path(__file__).resolve().parent.parent / scripts[engine_id]
         output_tail = []
         process = None
@@ -671,7 +741,9 @@ def create_narration_router(*, lock, run, synth, ensure_preset, preset_by_id,
                 engine_install_state.update(status="running", message="Preparando instalador…", log_tail="")
             if engine_install_shutdown.is_set():
                 raise RuntimeError("Servidor encerrado antes do início da instalação.")
-            process = subprocess.Popen(["cmd.exe", "/d", "/c", 'call "' + str(script_path) + '"'], cwd=str(script_path.parent),
+            # Linha de comando como texto: numa lista, o Python escaparia as aspas como \" e o cmd
+            # procuraria um arquivo chamado '\"D:\...bat\"'. chcp 65001 mantém os acentos do log.
+            process = subprocess.Popen(installer_command_line(script_path), cwd=str(script_path.parent),
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
                 errors="replace", env=env, bufsize=1)
             with engine_install_process_guard:
@@ -730,7 +802,7 @@ def create_narration_router(*, lock, run, synth, ensure_preset, preset_by_id,
 
     @router.post("/engines/{engine_id}/install")
     def install_engine(engine_id: str, payload: dict):
-        if engine_id not in {"supertonic3", "omnivoice", "f5tts"}:
+        if engine_id not in EXTERNAL_ENGINES:
             raise HTTPException(status_code=400, detail="Motor não permitido para instalação opcional.")
         accepted = payload.get("license_accepted") is True
         if not accepted:
@@ -763,7 +835,8 @@ def create_narration_router(*, lock, run, synth, ensure_preset, preset_by_id,
     @router.get("/engines")
     def list_engines():
         from tts_engine_catalog import public_catalog
-        return {"engines": public_catalog(supertonic_installed=supertonic_ready(), omnivoice_installed=omnivoice_ready(), f5tts_installed=f5tts_ready())}
+        return {"engines": public_catalog(supertonic_installed=supertonic_ready(), omnivoice_installed=omnivoice_ready(), f5tts_installed=f5tts_ready(),
+                                          chatterbox_installed=chatterbox_ready())}
 
     def _directory_size(path: Path) -> int:
         if not path.exists() or not path.is_dir():
@@ -791,7 +864,7 @@ def create_narration_router(*, lock, run, synth, ensure_preset, preset_by_id,
 
     @router.delete("/engines/{engine_id}")
     def uninstall_engine(engine_id: str, payload: dict | None = None):
-        if engine_id not in {"voxcpm2", "supertonic3", "omnivoice", "f5tts"}:
+        if engine_id not in {"voxcpm2", *EXTERNAL_ENGINES}:
             raise HTTPException(status_code=400, detail="Este motor não pode ser removido por esta opção.")
         payload = payload or {}
         delete_shared_cache = payload.get("delete_shared_cache") is True
@@ -841,6 +914,7 @@ def create_narration_router(*, lock, run, synth, ensure_preset, preset_by_id,
                 "supertonic3": "SOCIAL_SOUND_SUPERTONIC_PYTHON",
                 "omnivoice": "SOCIAL_SOUND_OMNIVOICE_PYTHON",
                 "f5tts": "SOCIAL_SOUND_F5TTS_PYTHON",
+                "chatterbox": "SOCIAL_SOUND_CHATTERBOX_PYTHON",
             }[engine_id]
             configured_python = os.environ.get(configured_var)
             if configured_python:
@@ -868,6 +942,7 @@ def create_narration_router(*, lock, run, synth, ensure_preset, preset_by_id,
                 repo_names = {
                     "omnivoice": ["models--k2-fsa--OmniVoice", "models--bosonai--higgs-audio-v2-tokenizer"],
                     "f5tts": ["models--Cataldir--F5-TTS-pt-br", "models--charactr--vocos-mel-24khz"],
+                    "chatterbox": ["models--ResembleAI--chatterbox"],
                 }[engine_id]
                 if delete_shared_cache:
                     for name in repo_names:
@@ -933,8 +1008,30 @@ def create_narration_router(*, lock, run, synth, ensure_preset, preset_by_id,
             raise HTTPException(400, f"Não foi possível ler o áudio de referência: {exc}")
         return {"reference_audio": str(destination), "filename": Path(file.filename or "referencia").name}
 
+    def use_saved_voice_as_reference(payload: EnqueueRequest):
+        """Voz salva no Estúdio de Voz ("<motor>:mine:<nome>") como referência do OmniVoice/F5-TTS/Chatterbox."""
+        prefix = f"{payload.engine}:mine:"
+        if payload.engine not in ("omnivoice", "f5tts", "chatterbox") or not payload.voice.startswith(prefix):
+            return
+        ref = find_mine(payload.voice[len(prefix):])
+        if not ref:
+            raise HTTPException(404, "A voz salva não foi encontrada.")
+        import voice_reference
+        # O Chatterbox clona só pelo áudio; os outros precisam do texto exato da gravação.
+        transcript = "" if payload.engine == "chatterbox" else voice_reference.usable_transcript(ref)
+        if not transcript and payload.engine != "chatterbox":
+            raise HTTPException(400, "Esta voz não tem uma transcrição que corresponda ao áudio. "
+                                     "Abra o Estúdio de Voz, use TRANSCREVER AUTOMATICAMENTE e salve a voz de novo.")
+        reference_dir.mkdir(parents=True, exist_ok=True)
+        destination = reference_dir / f"{uuid.uuid4().hex}{ref.suffix.lower()}"
+        shutil.copy2(ref, destination)
+        payload.mode = "clone"
+        payload.reference_audio = str(destination)
+        payload.reference_text = transcript
+
     @router.post("/jobs")
     def enqueue(payload: EnqueueRequest):
+        use_saved_voice_as_reference(payload)
         parts = split_for_duration(payload.text, payload.target_seconds, payload.chars_per_minute)
         if not parts:
             raise HTTPException(400, "Digite um texto antes de adicionar à fila.")
@@ -965,6 +1062,15 @@ def create_narration_router(*, lock, run, synth, ensure_preset, preset_by_id,
                     raise HTTPException(400, "Informe a transcrição do áudio de referência.")
             elif payload.mode == "design" and not payload.style.strip():
                 raise HTTPException(400, "Descreva a voz desejada para usar o modo de criação de voz.")
+        elif payload.engine == "chatterbox":
+            if not chatterbox_ready():
+                raise HTTPException(409, "Chatterbox não está instalado. Instale-o na aba Motores de Voz.")
+            if payload.mode == "clone":
+                candidate = Path(payload.reference_audio).resolve()
+                if reference_dir.resolve() not in candidate.parents or not candidate.is_file():
+                    raise HTTPException(400, "Envie um áudio de referência válido para clonar a voz.")
+            elif payload.mode != "auto":
+                raise HTTPException(400, "O Chatterbox usa a voz própria ou uma voz de referência.")
         elif payload.engine == "supertonic3":
             if not supertonic_ready():
                 raise HTTPException(409, "Supertonic 3 não está instalado. Execute instalar-supertonic.bat.")
@@ -1166,4 +1272,7 @@ def create_narration_router(*, lock, run, synth, ensure_preset, preset_by_id,
                 except KeyError as exc:
                     raise HTTPException(404, "Versão candidata não encontrada ou já analisada.") from exc
 
+    # O Diálogo (dialogo.py) usa os mesmos motores opcionais.
+    router.external_engines = {"ready": engine_ready, "run_parts": run_engine_parts,
+                               "names": {key: value[0] for key, value in EXTERNAL_ENGINES.items()}}
     return router

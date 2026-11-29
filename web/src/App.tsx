@@ -37,7 +37,7 @@ import {
 const API = "http://localhost:8000";
 const UI_LANG = new URLSearchParams(window.location.search).get("lang") === "en" ? "en" : "pt-BR";
 const EN = {
-"Carregando vozes...":"Loading voices...","Aguardando o servidor":"Waiting for server",
+"Carregando vozes...":"Loading voices...","Motor de voz":"Voice engine","Para usar outros motores, instale-os na aba Motores de Voz.":"To use other engines, install them in the Voice Engines tab.","O tom e o estilo extra só funcionam no VoxCPM2.":"Tone and extra style work only with VoxCPM2.","Voz própria do Chatterbox":"Chatterbox built-in voice","Voz predefinida":"Preset voice","Nenhuma voz serve para este motor. Salve uma voz com transcrição no Estúdio de Voz.":"No voice works with this engine. Save a voice with a transcript in the Voice Studio.","(não comercial)":"(non-commercial)","Aguardando o servidor":"Waiting for server",
 "Natural":"Natural","Animado":"Excited","Sério":"Serious","Sussurro":"Whisper","Calmo":"Calm","Dramático":"Dramatic","Business":"Business","Anunciante":"Announcer","História":"Storytelling","Urgente":"Urgent","Épico":"Epic",
 "Pausa Curta":"Short pause","Pausa 1s":"1-second pause","Pausa Longa":"Long pause",
 "Narração e clonagem de voz":"Narration & voice cloning","Escreva ou carregue um TXT/SRT, escolha a voz e o tom e gere o áudio já com a legenda.":"Write or load a TXT/SRT, choose a voice and tone, and generate audio with subtitles.",
@@ -49,7 +49,7 @@ const EN = {
 "Diretriz de Tom Global":"Global tone guidance","Isto define o contexto e a personalidade base da narração.":"Sets the context and base personality of the narration.",
 "Estilo extra opcional (ex.: slightly faster, cheerful)":"Optional extra style (e.g. slightly faster, cheerful)",
 "Pausa entre parágrafos (segundos)":"Pause between paragraphs (seconds)","Gerar legenda SRT junto com o áudio":"Generate SRT subtitles with audio",
-"Máx. de caracteres por legenda":"Maximum characters per subtitle","Clonar minha voz":"Clone my voice",
+"Máx. de caracteres por legenda":"Maximum characters per subtitle","Clonar minha voz":"Clone my voice","Para gravar ou importar uma nova voz, use a aba Estúdio de Voz. As vozes salvas lá aparecem na lista abaixo.":"To record or import a new voice, use the Voice Studio tab. Voices saved there appear in the list below.","Abrir Estúdio de Voz":"Open Voice Studio",
 "Use apenas a sua própria voz, ou a de alguém que autorizou. Envie um áudio limpo de 10 a 30 segundos, só com a fala. WAV ou MP3.":"Use only your own voice or a voice you have permission to use. Upload clean speech audio, 10–30 seconds long. WAV or MP3.",
 "Nome da voz":"Voice name","Transcrição exata do áudio (opcional, mas melhora muito a semelhança)":"Exact audio transcript (optional, but greatly improves similarity)",
 "Com transcrição a clonagem é máxima, mas o campo de estilo/tom é ignorado nessa voz. Sem transcrição, o tom e o estilo funcionam.":"With a transcript, cloning fidelity is highest, but tone/style is ignored for that voice. Without a transcript, tone and style work.",
@@ -97,18 +97,15 @@ const VOICE_COMMANDS = [
 
 const App = () => {
   const [text, setText] = useState("");
-  const [voices, setVoices] = useState([]);
+  const [voiceData, setVoiceData] = useState(null);
+  const [engines, setEngines] = useState([{ id: "voxcpm2", name: "VoxCPM2", commercial_use: true }]);
+  const [engine, setEngine] = useState(() => { try { return localStorage.getItem("socialsound:narracao-motor") || "voxcpm2"; } catch (e) { return "voxcpm2"; } });
   const [selectedVoice, setSelectedVoice] = useState(EMPTY_VOICE);
   const [extraStyle, setExtraStyle] = useState("");
   const [makeSrt, setMakeSrt] = useState(true);
   const [srtChars, setSrtChars] = useState(42);
   const [paraPause, setParaPause] = useState(0.8);
-  const [voiceName, setVoiceName] = useState("");
-  const [voiceTranscript, setVoiceTranscript] = useState("");
-  const [refFile, setRefFile] = useState(null);
-  const [uploadingVoice, setUploadingVoice] = useState(false);
   const [regenId, setRegenId] = useState(null);
-  const refInputRef = useRef(null);
   const [isGenerating, setIsGenerating] = useState(false);
   const [generationSeconds, setGenerationSeconds] = useState(0);
   useEffect(() => { if (!isGenerating) return; setGenerationSeconds(0); const started = Date.now(); const timer = setInterval(() => setGenerationSeconds(Math.floor((Date.now()-started)/1000)), 1000); return () => clearInterval(timer); }, [isGenerating]);
@@ -146,27 +143,58 @@ const App = () => {
   const fileInputRef = useRef(null);
   const textareaRef = useRef(null);
 
+
+  const buildStyle = () => [currentTone.prompt, extraStyle.trim()].filter(Boolean).join(", ");
+
+  // Vozes que cada motor aceita (as mesmas regras da Fila e do Diálogo).
+  const voices = (() => {
+    if (!voiceData) return [];
+    const mineAll = voiceData.mine.map(m => ({ id: `mine:${m.name}`, label: m.name, gender: "Clone", type: m.has_transcript ? "Clonagem máxima (com transcrição)" : "Clonagem controlável", badge: "Meu áudio", mine: true, has_transcript: m.has_transcript }));
+    if (engine === "supertonic3") return ["M1", "M2", "M3", "M4", "M5", "F1", "F2", "F3", "F4", "F5"].map(v => ({ id: `supertonic:${v}`, label: v, gender: v[0] === "F" ? "Fem" : "Masc", type: T("Voz predefinida"), badge: "Supertonic" }));
+    if (engine === "chatterbox") return [...mineAll, { id: "chatterbox:padrao", label: T("Voz própria do Chatterbox"), gender: "", type: "Chatterbox", badge: "Padrão" }];
+    if (engine === "omnivoice" || engine === "f5tts") return mineAll.filter(v => v.has_transcript);
+    const presets = voiceData.presets.map(p => ({ id: `preset:${p.id}`, label: p.label, gender: p.gender, type: p.desc, badge: "Padrão", preset: true }));
+    return [...mineAll, ...presets];
+  })();
+  const voiceKey = voices.map(v => v.id).join("|");
   const filteredVoices = voices.filter(v => 
     (v.label || v.id).toLowerCase().includes(searchTerm.toLowerCase()) || 
     v.type.toLowerCase().includes(searchTerm.toLowerCase())
   );
-
-  const buildStyle = () => [currentTone.prompt, extraStyle.trim()].filter(Boolean).join(", ");
+  useEffect(() => {
+    setSelectedVoice(prev => voices.find(v => v.id === prev.id) || voices[0] || EMPTY_VOICE);
+  }, [voiceKey]);
 
   const loadVoices = async () => {
     try {
-      const data = await (await fetch(`${API}/voices`)).json();
-      const presets = data.presets.map(p => ({ id: `preset:${p.id}`, label: p.label, gender: p.gender, type: p.desc, badge: "Padrão", preset: true }));
-      const mine = data.mine.map(m => ({ id: `mine:${m.name}`, label: m.name, gender: "Clone", type: m.has_transcript ? "Clonagem máxima (com transcrição)" : "Clonagem controlável", badge: "Meu áudio", mine: true }));
-      const list = [...mine, ...presets];
-      setVoices(list);
-      setSelectedVoice(prev => list.find(v => v.id === prev.id) || list[0]);
+      setVoiceData(await (await fetch(`${API}/voices`)).json());
     } catch (e) {
       setError("Servidor de voz offline. Rode o iniciar.bat e aguarde carregar.");
     }
   };
+  // Só os motores instalados (a instalação fica na aba Motores de Voz).
+  const loadEngines = async () => {
+    try {
+      const data = await (await fetch(`${API}/api/narration/engines`)).json();
+      const installed = (data.engines || []).filter(e => e.installed);
+      if (installed.length) {
+        setEngines(installed);
+        setEngine(prev => installed.some(e => e.id === prev) ? prev : "voxcpm2");
+      }
+    } catch (e) { /* sem catálogo: fica só o VoxCPM2 */ }
+  };
+  const chooseEngine = (id) => {
+    setEngine(id);
+    try { localStorage.setItem("socialsound:narracao-motor", id); } catch (e) { /* sem armazenamento */ }
+  };
 
-  useEffect(() => { loadVoices(); }, []);
+  useEffect(() => {
+    loadVoices(); loadEngines();
+    // Voltou de outra aba (salvou uma voz ou instalou um motor): atualiza as listas.
+    const onFocus = () => { loadVoices(); loadEngines(); };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, []);
 
   // Recebe o roteiro enviado pela aba "Roteiro" (guardado no navegador e avisado pela janela com abas)
   useEffect(() => {
@@ -183,48 +211,6 @@ const App = () => {
   }, []);
 
   // Converte qualquer áudio para WAV 24 kHz mono 16 bits (máx. 30 s)
-  const toWav24kBlob = async (file) => {
-    const ctx = new AudioContext();
-    const decoded = await ctx.decodeAudioData(await file.arrayBuffer());
-    ctx.close();
-    const secs = Math.min(decoded.duration, 30);
-    const off = new OfflineAudioContext(1, Math.ceil(secs * 24000), 24000);
-    const node = off.createBufferSource();
-    node.buffer = decoded;
-    node.connect(off.destination);
-    node.start();
-    const rendered = await off.startRendering();
-    const f32 = rendered.getChannelData(0);
-    const pcm = new Int16Array(f32.length);
-    for (let i = 0; i < f32.length; i++) {
-      const s = Math.max(-1, Math.min(1, f32[i]));
-      pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
-    }
-    return pcmToWav(pcm, 24000);
-  };
-
-  const handleVoiceUpload = async () => {
-    if (!refFile) { setError("Escolha um arquivo de áudio da sua voz."); return; }
-    setUploadingVoice(true);
-    try {
-      const blob = await toWav24kBlob(refFile);
-      const name = voiceName.trim() || refFile.name.replace(/\.[^.]+$/, "");
-      const form = new FormData();
-      form.append("file", blob, "voz.wav");
-      form.append("name", name);
-      form.append("transcript", voiceTranscript);
-      const res = await fetch(`${API}/voices`, { method: "POST", body: form });
-      if (!res.ok) throw new Error(await res.text());
-      const saved = await res.json();
-      await loadVoices();
-      setSelectedVoice({ id: `mine:${saved.name}`, label: saved.name, gender: "Clone", type: voiceTranscript.trim() ? "Clonagem máxima (com transcrição)" : "Clonagem controlável", badge: "Meu áudio", mine: true });
-      setRefFile(null); setVoiceName(""); setVoiceTranscript("");
-    } catch (err) {
-      setError("Falha ao enviar a voz: " + String(err.message).slice(0, 200));
-    }
-    setUploadingVoice(false);
-  };
-
   const deleteVoice = async (e, voice) => {
     e.stopPropagation();
     try {
@@ -457,6 +443,7 @@ const App = () => {
     form.append("style", style || "");
     form.append("srt_chars", String(srtChars));
     form.append("para_pause", String(paraPause));
+    form.append("engine", engine);
     const response = await fetch(`${API}/tts`, { method: "POST", body: form });
     if (!response.ok) throw new Error(`Status ${response.status}: ${(await response.text()).slice(0, 200)}`);
     const data = await response.json();
@@ -806,6 +793,7 @@ const App = () => {
               <Settings size={14} className="text-nx-purple-soft" /> {T("Diretriz de Tom Global")}
             </h3>
             <p className="text-xs text-nx-muted mb-3">{T("Isto define o contexto e a personalidade base da narração.")}</p>
+            {engine !== "voxcpm2" && <p className="text-xs text-amber-300 mb-3">{T("O tom e o estilo extra só funcionam no VoxCPM2.")}</p>}
             <input
               type="text"
               placeholder={T("Estilo extra opcional (ex.: slightly faster, cheerful)")}
@@ -854,47 +842,33 @@ const App = () => {
             </div>
           </div>
 
-          {/* Clonar minha voz */}
-          <div className="bg-nx-card rounded-3xl shadow-sm border border-nx-line p-6 space-y-3">
-            <h3 className="text-xs font-black text-nx-muted uppercase tracking-widest flex items-center gap-2">
-              <Mic size={14} className="text-nx-purple-soft" /> {T("Clonar minha voz")}
-            </h3>
-            <p className="text-xs text-nx-muted">{T("Use apenas a sua própria voz, ou a de alguém que autorizou. Envie um áudio limpo de 10 a 30 segundos, só com a fala. WAV ou MP3.")}</p>
-            <input
-              type="text"
-              placeholder={T("Nome da voz")}
-              value={voiceName}
-              onChange={(e) => setVoiceName(e.target.value)}
-              className="w-full px-3 py-2.5 bg-nx-bg border border-nx-line rounded-xl text-sm outline-none focus:ring-2 focus:ring-nx-purple/30"
-            />
+          {/* Nova voz: agora fica na aba Estúdio de Voz */}
+          <div className="bg-nx-card rounded-3xl shadow-sm border border-nx-line p-5 space-y-3">
+            <p className="text-xs text-nx-muted">{T("Para gravar ou importar uma nova voz, use a aba Estúdio de Voz. As vozes salvas lá aparecem na lista abaixo.")}</p>
             <button
-              onClick={() => refInputRef.current.click()}
+              onClick={() => { if (window.parent !== window) window.parent.postMessage({ tipo: "ir-para-aba", aba: "estudio-voz" }, location.origin); }}
               className="w-full flex items-center justify-center gap-2 text-xs font-bold bg-nx-purple/10 text-nx-purple-soft hover:bg-nx-purple/20 px-4 py-3 rounded-xl transition-colors"
             >
-              <Upload size={14} /> {refFile ? refFile.name : "Escolher meu áudio"}
+              <Mic size={14} /> {T("Abrir Estúdio de Voz")}
             </button>
-            <input type="file" ref={refInputRef} accept="audio/*" className="hidden" onChange={(e) => setRefFile(e.target.files[0] || null)} />
-            <textarea
-              placeholder={T("Transcrição exata do áudio (opcional, mas melhora muito a semelhança)")}
-              value={voiceTranscript}
-              onChange={(e) => setVoiceTranscript(e.target.value)}
-              rows={3}
-              className="w-full px-3 py-2.5 bg-nx-bg border border-nx-line rounded-xl text-xs outline-none focus:ring-2 focus:ring-nx-purple/30 resize-none"
-            />
-            <button
-              onClick={handleVoiceUpload}
-              disabled={uploadingVoice}
-              className="w-full bg-nx-blue text-white py-3 rounded-xl text-sm font-black hover:bg-nx-blue-dark transition-all disabled:opacity-50"
-            >
-              {uploadingVoice ? "ENVIANDO..." : "SALVAR MINHA VOZ"}
-            </button>
-            <p className="text-[11px] text-nx-muted">{T("Com transcrição a clonagem é máxima, mas o campo de estilo/tom é ignorado nessa voz. Sem transcrição, o tom e o estilo funcionam.")}</p>
           </div>
 
           {/* Vozes */}
           <div className="bg-nx-card rounded-3xl shadow-sm border border-nx-line p-6 flex flex-col h-[520px]">
             <div className="mb-4">
-              <h3 className="text-xs font-black text-nx-muted uppercase tracking-widest mb-3">{T("Vozes (padrão e a sua)")}</h3>
+              <label className="block text-xs font-black text-nx-muted uppercase tracking-widest mb-2" htmlFor="narracao-motor">{T("Motor de voz")}</label>
+              <select
+                id="narracao-motor"
+                value={engine}
+                onChange={(e) => chooseEngine(e.target.value)}
+                disabled={isGenerating}
+                className="w-full mb-2 px-3 py-2.5 bg-nx-bg border border-nx-line rounded-xl text-sm outline-none focus:ring-2 focus:ring-nx-purple/30"
+              >
+                {engines.map(e => <option key={e.id} value={e.id}>{e.name}{e.commercial_use ? "" : " " + T("(não comercial)")}</option>)}
+              </select>
+              {engines.length < 2 && <p className="text-[11px] text-nx-muted mb-3">{T("Para usar outros motores, instale-os na aba Motores de Voz.")}</p>}
+              {voiceData && !voices.length && <p className="text-[11px] text-amber-300 mb-3">{T("Nenhuma voz serve para este motor. Salve uma voz com transcrição no Estúdio de Voz.")}</p>}
+              <h3 className="text-xs font-black text-nx-muted uppercase tracking-widest mb-3 mt-3">{T("Vozes (padrão e a sua)")}</h3>
               <div className="relative">
                 <input 
                   type="text" 

@@ -35,41 +35,47 @@ def main() -> int:
 
     payload_path = Path(sys.argv[1])
     payload = json.loads(payload_path.read_text(encoding="utf-8"))
-    output_path = Path(payload["output"]).resolve()
     tts = TTS(model="supertonic-3", model_dir=cache_dir, auto_download=False)
-    voice = str(payload.get("voice", "M1"))
-    if voice not in tts.voice_style_names:
-        raise ValueError(f"Voz Supertonic inválida: {voice}")
-    style = tts.get_voice_style(voice)
     language = str(payload.get("language", "pt"))
-    chunks: list[np.ndarray] = []
-    for segment in payload["segments"]:
-        if segment["type"] == "pause":
-            chunks.append(np.zeros(int(tts.sample_rate * float(segment["seconds"])), dtype=np.float32))
-            continue
-        text = str(segment.get("text", "")).strip()
-        if not text:
-            continue
-        wav, _duration = tts.synthesize(
-            text=text,
-            voice_style=style,
-            lang=language,
-            total_steps=int(payload.get("steps", 8)),
-            speed=float(payload.get("speed", 1.0)),
-        )
-        audio = np.asarray(wav, dtype=np.float32).reshape(-1)
-        if audio.size:
-            chunks.append(audio)
+    styles = {}
+    # "parts" permite várias vozes numa execução (Diálogo); sem ela, um único arquivo.
+    jobs = payload.get("parts") or [{"output": payload["output"], "segments": payload["segments"]}]
+    for part in jobs:
+        settings = {**payload, **part}
+        voice = str(settings.get("voice", "M1"))
+        if voice not in tts.voice_style_names:
+            raise ValueError(f"Voz Supertonic inválida: {voice}")
+        if voice not in styles:
+            styles[voice] = tts.get_voice_style(voice)
+        chunks: list[np.ndarray] = []
+        for segment in part["segments"]:
+            if segment["type"] == "pause":
+                chunks.append(np.zeros(int(tts.sample_rate * float(segment["seconds"])), dtype=np.float32))
+                continue
+            text = str(segment.get("text", "")).strip()
+            if not text:
+                continue
+            wav, _duration = tts.synthesize(
+                text=text,
+                voice_style=styles[voice],
+                lang=language,
+                total_steps=int(settings.get("steps", 8)),
+                speed=float(settings.get("speed", 1.0)),
+            )
+            audio = np.asarray(wav, dtype=np.float32).reshape(-1)
+            if audio.size:
+                chunks.append(audio)
 
-    if not chunks:
-        raise RuntimeError("O Supertonic não retornou áudio para esta parte.")
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = output_path.with_name(f".{output_path.stem}.{uuid.uuid4().hex}.tmp.wav")
-    try:
-        sf.write(str(temporary), np.concatenate(chunks), tts.sample_rate, subtype="PCM_16")
-        os.replace(temporary, output_path)
-    finally:
-        temporary.unlink(missing_ok=True)
+        if not chunks:
+            raise RuntimeError("O Supertonic não retornou áudio para esta parte.")
+        output_path = Path(part["output"]).resolve()
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = output_path.with_name(f".{output_path.stem}.{uuid.uuid4().hex}.tmp.wav")
+        try:
+            sf.write(str(temporary), np.concatenate(chunks), tts.sample_rate, subtype="PCM_16")
+            os.replace(temporary, output_path)
+        finally:
+            temporary.unlink(missing_ok=True)
     return 0
 
 

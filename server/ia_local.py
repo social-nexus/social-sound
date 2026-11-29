@@ -146,6 +146,66 @@ MODEL_CATALOG = {
         "approx_size_gb": 2.5, "requires_license_acceptance": False,
         "description": "Modelo multilíngue de 4B parâmetros, quantização Q4_K_M. Download direto do repositório oficial Qwen."
     },
+    "qwen3-8b-q4km": {
+        "download_estimate": "5,03 GB (GGUF Q4_K_M)",
+        "disk_estimate": "8 GB livres recomendados",
+        "name": "Qwen3 8B Instruct — Q4_K_M",
+        "family": "Qwen3", "repo": "Qwen/Qwen3-8B-GGUF",
+        "filename": "Qwen3-8B-Q4_K_M.gguf",
+        "license": "Apache-2.0",
+        "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "model_url": "https://huggingface.co/Qwen/Qwen3-8B-GGUF",
+        "approx_size_gb": 5.03, "requires_license_acceptance": False,
+        "description": "Bem melhor que o 4B para roteiros em português. Roda na CPU com 16 GB de RAM; mais rápido com GPU de 8 GB."
+    },
+    "qwen3-14b-q4km": {
+        "download_estimate": "9,0 GB (GGUF Q4_K_M)",
+        "disk_estimate": "13 GB livres recomendados",
+        "name": "Qwen3 14B Instruct — Q4_K_M",
+        "family": "Qwen3", "repo": "Qwen/Qwen3-14B-GGUF",
+        "filename": "Qwen3-14B-Q4_K_M.gguf",
+        "license": "Apache-2.0",
+        "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "model_url": "https://huggingface.co/Qwen/Qwen3-14B-GGUF",
+        "approx_size_gb": 9.0, "requires_license_acceptance": False,
+        "description": "Textos mais elaborados. Pede 16 GB de RAM (32 GB recomendado) ou GPU de 12 GB; na CPU é lento."
+    },
+    "qwen3-30b-a3b-q4km": {
+        "download_estimate": "18,56 GB (GGUF Q4_K_M)",
+        "disk_estimate": "24 GB livres recomendados",
+        "name": "Qwen3 30B-A3B (MoE) — Q4_K_M",
+        "family": "Qwen3", "repo": "Qwen/Qwen3-30B-A3B-GGUF",
+        "filename": "Qwen3-30B-A3B-Q4_K_M.gguf",
+        "license": "Apache-2.0",
+        "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "model_url": "https://huggingface.co/Qwen/Qwen3-30B-A3B-GGUF",
+        "approx_size_gb": 18.56, "requires_license_acceptance": False,
+        "description": "Qualidade de modelo grande com velocidade de modelo pequeno (só 3B ativos por palavra). Pede 32 GB de RAM."
+    },
+    "gpt-oss-20b-mxfp4": {
+        "download_estimate": "12,11 GB (GGUF MXFP4)",
+        "disk_estimate": "16 GB livres recomendados",
+        "name": "gpt-oss 20B (OpenAI, pesos abertos) — MXFP4",
+        "family": "gpt-oss", "repo": "ggml-org/gpt-oss-20b-GGUF",
+        "filename": "gpt-oss-20b-MXFP4.gguf",
+        "license": "Apache-2.0",
+        "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "model_url": "https://huggingface.co/ggml-org/gpt-oss-20b-GGUF",
+        "approx_size_gb": 12.11, "requires_license_acceptance": False,
+        "description": "Modelo aberto da OpenAI, bom em seguir instruções. Pede 16 GB de RAM livres ou GPU de 16 GB."
+    },
+    "granite33-8b-q4km": {
+        "download_estimate": "4,94 GB (GGUF Q4_K_M)",
+        "disk_estimate": "8 GB livres recomendados",
+        "name": "IBM Granite 3.3 8B Instruct — Q4_K_M",
+        "family": "Granite 3.3", "repo": "ibm-granite/granite-3.3-8b-instruct-GGUF",
+        "filename": "granite-3.3-8b-instruct-Q4_K_M.gguf",
+        "license": "Apache-2.0",
+        "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "model_url": "https://huggingface.co/ibm-granite/granite-3.3-8b-instruct-GGUF",
+        "approx_size_gb": 4.94, "requires_license_acceptance": False,
+        "description": "Alternativa da IBM do mesmo porte do Qwen3 8B. Roda na CPU com 16 GB de RAM."
+    },
     "gemma3-4b-it-q4km": {
         "download_estimate": "2,49 GB (GGUF Q4_K_M)",
         "disk_estimate": "4 GB livres recomendados",
@@ -492,9 +552,13 @@ def _stop_runtime():
         return True
     
 
+# 4096 cortava roteiros longos: o pedido (até 5000 tokens de resposta) não cabia.
+LOCAL_CONTEXT_TOKENS = 8192
+
+
 def _runtime_args(binary: Path, model_path: Path, gpu_layers: int = 0) -> list[str]:
     return [str(binary), "--host", "127.0.0.1", "--port", str(PORT),
-            "--model", str(model_path), "--alias", "social-sound-local", "--ctx-size", "4096", "--jinja",
+            "--model", str(model_path), "--alias", "social-sound-local", "--ctx-size", str(LOCAL_CONTEXT_TOKENS), "--jinja",
             "--n-gpu-layers", str(max(0, min(int(gpu_layers), 200))),
             "--parallel", "1", "--no-webui", "--cors-origins", "localhost"]
 
@@ -543,6 +607,19 @@ def _start_runtime(model_id: str, variant: str, gpu_layers: int = 0):
         raise RuntimeError("O modelo demorou demais para iniciar. Verifique memória RAM/VRAM e o log.")
     
 
+def _models_in_shared_library() -> bool:
+    """GGUFs na biblioteca Social Nexus podem estar em uso pelo Social Music Beat."""
+    shared_root = os.environ.get("SOCIAL_NEXUS_MODELS_DIR")
+    if not shared_root:
+        return False
+    try:
+        root = Path(shared_root).expanduser().resolve()
+        models = MODELS_DIR.resolve()
+    except OSError:
+        return False
+    return models == root or root in models.parents
+
+
 @router.get("/status")
 def ai_status(request: Request):
     _guard_local_request(request)
@@ -552,6 +629,8 @@ def ai_status(request: Request):
             "runtime_running": running, "active_model": ACTIVE_MODEL,
             "active_variant": ACTIVE_VARIANT, "port": PORT,
             "data_directory": str(ROOT),
+            "models_directory": str(MODELS_DIR),
+            "shared_library": _models_in_shared_library(),
             "jobs": list(JOBS.values())[-8:]}
 
 @router.get("/catalog")
@@ -763,7 +842,8 @@ def _extract_local_completion_text(data: Any) -> str:
     content = message.get("content") if isinstance(message, dict) else None
     if not isinstance(content, str):
         raise ValueError("Resposta do modelo local sem conteúdo textual.")
-    answer = content.strip()
+    # Alguns modelos ainda devolvem o raciocínio entre <think>...</think>: não vai para o roteiro.
+    answer = re.sub(r"<think>.*?</think>", "", content, flags=re.S).strip()
     if not answer:
         raise ValueError("O modelo local retornou uma resposta vazia.")
     return answer
@@ -799,7 +879,9 @@ async def generate_text(payload: dict, request: Request):
         ACTIVE_GENERATIONS += 1
     body = {"model": "social-sound-local", "messages": [
         {"role": "system", "content": system}, {"role": "user", "content": prompt}],
-        "temperature": 0.7, "top_p": 0.8, "max_tokens": max_tokens, "stream": False}
+        "temperature": 0.7, "top_p": 0.8, "max_tokens": max_tokens, "stream": False,
+        # Qwen3 "pensa" antes de responder por padrão; isso gasta o contexto e deixa o texto final curto.
+        "chat_template_kwargs": {"enable_thinking": False}}
     try:
         async with httpx.AsyncClient(timeout=240) as client:
             response = await client.post(f"http://127.0.0.1:{PORT}/v1/chat/completions", json=body)

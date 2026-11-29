@@ -40,7 +40,7 @@ def test_voxcpm_queue_generates_parts_and_requires_candidate_approval(tmp_path, 
     client = TestClient(app)
     catalogue = client.get("/api/narration/engines")
     assert catalogue.status_code == 200
-    assert len(catalogue.json()["engines"]) == 4
+    assert len(catalogue.json()["engines"]) == 5
     engines = {item["id"]: item for item in catalogue.json()["engines"]}
     assert engines["voxcpm2"]["installed"] is True
     assert engines["supertonic3"]["installed"] is False
@@ -893,3 +893,23 @@ def test_process_tree_terminates_posix_group_even_when_parent_exited(monkeypatch
     monkeypatch.setattr(narration_api, "os", fake_os)
     narration_api._terminate_process_tree(ExitedProcess())
     assert calls == [(123456, kill_signal)]
+
+
+def test_engine_installer_command_runs_bat_in_folder_with_spaces(tmp_path):
+    """Numa lista de argumentos, o Python escapava as aspas (\\") e o cmd não achava o .bat."""
+    import subprocess
+    import sys
+    import pytest
+    from narration_api import installer_command_line
+    if sys.platform != "win32":
+        pytest.skip("instalador .bat só roda no Windows")
+    folder = tmp_path / "Social Sound (teste) ção"
+    folder.mkdir()
+    script = folder / "instalar-teste.bat"
+    script.write_bytes(b"@echo off\r\necho instalou\r\nexit /b 3\r\n")
+    result = subprocess.run(installer_command_line(script), cwd=str(folder), capture_output=True,
+                            text=True, encoding="utf-8", errors="replace")
+    assert result.returncode == 3
+    assert "instalou" in result.stdout
+    source = (Path(__file__).resolve().parents[1] / "server" / "narration_api.py").read_text(encoding="utf-8")
+    assert "subprocess.Popen(installer_command_line(script_path)" in source

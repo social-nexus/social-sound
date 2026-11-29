@@ -35,7 +35,7 @@ audio{width:100%;height:38px}.candidate{border:1px solid #8b5cf6;border-radius:1
 <div class="field"><label for="script">Texto da narração</label><textarea id="script" placeholder="Cole aqui uma narração curta ou longa. Textos longos serão divididos automaticamente, respeitando frases e palavras."></textarea></div>
 <div class="actions" style="margin:-3px 0 14px"><label class="linkbtn secondary" for="txtfile">Abrir arquivo TXT</label><input id="txtfile" type="file" accept=".txt,text/plain" hidden><span class="small muted" id="filelabel">Você também pode colar o texto diretamente.</span></div>
 <div class="grid">
-<div class="field"><label for="engine">Motor de voz</label><select id="engine"><option value="voxcpm2">VoxCPM2</option></select></div>
+<div class="field"><label for="engine">Motor de voz</label><select id="engine"><option value="voxcpm2">VoxCPM2</option></select><span id="enginehint" class="small muted"></span></div>
 <div class="field"><label for="voice">Voz</label><select id="voice"><option>Carregando vozes...</option></select></div>
 <div class="field"><label for="duration">Duração-alvo por parte</label><select id="duration"><option value="30">30 segundos</option><option value="45">45 segundos</option><option value="60" selected>60 segundos</option><option value="90">90 segundos</option><option value="120">120 segundos</option></select></div>
 </div>
@@ -52,11 +52,6 @@ audio{width:100%;height:38px}.candidate{border:1px solid #8b5cf6;border-radius:1
 <div class="actions"><button id="preview">Analisar divisão</button><button id="enqueue">Adicionar à fila</button><span id="splitinfo" class="small muted"></span></div>
 <div id="formerror" class="error"></div>
 <div class="note small">A duração é uma estimativa. O tamanho real de cada áudio varia conforme a voz, o ritmo e as pausas. A fila continua automaticamente e é recuperada quando o Social Sound é aberto novamente.</div>
-</section>
-<section class="panel">
-<h2>Motores de voz e licenças</h2>
-<div id="engines" class="enginegrid"><div class="small muted">Consultando catálogo de motores...</div></div>
-<p class="small muted" style="margin:14px 0 0">O VoxCPM2 é o motor padrão. Supertonic 3 e OmniVoice são opcionais e usam ambientes separados. OmniVoice é somente para uso não comercial: os pesos CC-BY-NC e a licença comunitária do tokenizer devem ser respeitados.</p>
 </section>
 <section>
 <div class="jobhead"><h2>Fila e histórico</h2><div class="actions"><span id="queueStatus" class="small muted">Fila ativa</span><button id="toggleQueue" class="secondary">Pausar após a atual</button><button id="refresh" class="secondary">Atualizar</button></div></div>

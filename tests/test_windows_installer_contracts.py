@@ -48,4 +48,7 @@ def test_noncommercial_engines_require_explicit_license_confirmation():
         confirmation = installer.index("set /p ")
         download = installer.index("--download")
         assert confirmation < download
-        assert 'if /i not "%CONFIRM%"=="S"' in installer
+        # Sem bloco com parênteses: lá dentro o %CONFIRM% era lido antes da resposta.
+        assert 'if /i "%CONFIRM%"=="S" goto licenca_aceita' in installer
+        assert installer.index('set /p "CONFIRM=') < installer.index('if /i "%CONFIRM%"=="S"')
+        assert 'goto aceite_pela_interface' in installer and '"%SOCIAL_SOUND_LICENSE_ACCEPTED%"=="1" goto licenca_aceita' in installer

@@ -5,12 +5,12 @@ import numpy as np
 import soundfile as sf
 import torch
 from huggingface_hub import snapshot_download
-from omnivoice import OmniVoice
 
 MODEL = "k2-fsa/OmniVoice"
 TOKENIZER = "bosonai/higgs-audio-v2-tokenizer"
 
 def load(force_cpu=False):
+    from omnivoice import OmniVoice  # importar leva minutos; o --download não precisa dele
     use_cuda = not force_cpu and os.environ.get("SOCIAL_SOUND_OMNIVOICE_DEVICE", "auto").lower() != "cpu" and torch.cuda.is_available()
     device = "cuda:0" if use_cuda else "cpu"
     return OmniVoice.from_pretrained(MODEL, device_map=device, dtype=torch.float16 if use_cuda else torch.float32)
@@ -69,7 +69,8 @@ def main():
 
     jobs = payload.get("parts") or [{"output": payload["output"], "segments": payload["segments"]}]
     for part in jobs:
-        audio = render_segments(part["segments"], payload)
+        # A parte pode trazer a própria voz (Diálogo); senão vale a do pedido inteiro.
+        audio = render_segments(part["segments"], {**payload, **part})
         output = Path(part["output"]).resolve()
         output.parent.mkdir(parents=True, exist_ok=True)
         temporary = output.with_name(f".{output.stem}.{uuid.uuid4().hex}.tmp.wav")
