@@ -21,6 +21,8 @@ set "HUGGINGFACE_HUB_CACHE=%SOCIAL_NEXUS_MODELS_DIR%\HuggingFace\hub"
 set "TRANSFORMERS_CACHE=%SOCIAL_NEXUS_MODELS_DIR%\HuggingFace\hub"
 set "TORCH_HOME=%SOCIAL_NEXUS_MODELS_DIR%\Torch"
 set "SUPERTONIC_CACHE_DIR=%SOCIAL_NEXUS_MODELS_DIR%\Narradores\Supertonic3"
+REM Downloads do pip (PyTorch etc., varios GB) tambem na biblioteca, e nao no C:.
+set "PIP_CACHE_DIR=%SOCIAL_NEXUS_MODELS_DIR%\Cache\pip"
 goto biblioteca_fim
 
 :sem_biblioteca

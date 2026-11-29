@@ -3,7 +3,12 @@
 Recebe um JSON com "parts"; cada parte pode trazer a própria voz ("reference_audio"), o que permite o
 Diálogo usar várias vozes numa só execução. Sem referência, usa a voz própria do modelo.
 """
-import gc, json, os, sys, uuid
+import gc, json, os, sys, time, uuid
+
+# Gerar não precisa de internet: o instalador já baixou tudo. Sem isto, bibliotecas internas ainda
+# consultam o Hugging Face e uma rede instável (ou antivírus interceptando HTTPS) derruba a narração.
+if sys.argv[1:2] != ["--download"]:
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")
 from pathlib import Path
 import numpy as np
 import soundfile as sf
@@ -22,6 +27,20 @@ def load(force_cpu=False):
     # Só arquivos locais: o instalador já baixou tudo; assim a geração não depende da internet.
     folder = snapshot_download(repo_id=REPO, allow_patterns=FILES, local_files_only=True)
     return ChatterboxMultilingualTTS.from_local(folder, device)
+
+
+def baixar(download, tentativas=5):
+    """Repete o download quando a conexão cai no meio; o que já foi baixado não é baixado de novo."""
+    for tentativa in range(1, tentativas + 1):
+        try:
+            return download()
+        except Exception as exc:  # noqa: BLE001
+            if tentativa == tentativas:
+                raise
+            espera = 10 * tentativa
+            print(f"Download interrompido ({exc}). Tentando de novo em {espera} s ({tentativa}/{tentativas - 1})...",
+                  file=sys.stderr, flush=True)
+            time.sleep(espera)
 
 
 class Voices:
@@ -53,7 +72,7 @@ def main():
     if len(sys.argv) != 2:
         return 2
     if sys.argv[1] == "--download":
-        print(snapshot_download(repo_id=REPO, allow_patterns=FILES))
+        print(baixar(lambda: snapshot_download(repo_id=REPO, allow_patterns=FILES)))
         return 0
     payload = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
     try:

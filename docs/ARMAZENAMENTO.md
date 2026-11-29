@@ -34,7 +34,8 @@ primeiro em um repositório e copiada sem alterações para o outro, subindo a v
 ├── LLM\<id>\                COMPARTILHADO  GGUF do catálogo (qwen3-4b-q4km, gemma3-4b-it-q4km) e importados
 ├── Narradores\Supertonic3\  Social Sound
 ├── Social-Sound\MARK\       Social Sound   (modelo de acentos da aba Roteiro)
-└── ACE-Step\                Social Music Beat (via junction NTFS no caminho original do ACE-Step)
+├── ACE-Step\                Social Music Beat (via junction NTFS no caminho original do ACE-Step)
+└── Cache\pip\               COMPARTILHADO  pacotes baixados pelo pip ao instalar motores (pode ser apagado)
 ```
 
 Regras para novas pastas:
@@ -54,6 +55,7 @@ Com biblioteca configurada:
 | `SOCIAL_SOUND_MODELS_DIR` / `SOCIAL_MUSIC_BEAT_MODELS_DIR` | `<raiz>\LLM` |
 | `SUPERTONIC_CACHE_DIR` (Social Sound) | `<raiz>\Narradores\Supertonic3` |
 | MARK (Social Sound, calculado em Python) | `<raiz>\Social-Sound\MARK` |
+| `PIP_CACHE_DIR` | `<raiz>\Cache\pip` |
 
 Sem biblioteca (instalação antiga que ainda não passou pelo instalador novo): as ferramentas usam
 os caches padrão do sistema (`%USERPROFILE%\.cache\huggingface`, `%USERPROFILE%\.cache\torch`),

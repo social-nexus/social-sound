@@ -1,5 +1,10 @@
 """Optional OmniVoice inference worker (non-commercial model weights)."""
-import gc, json, os, sys, uuid
+import gc, json, os, sys, time, uuid
+
+# Gerar não precisa de internet: o instalador já baixou tudo. Sem isto, bibliotecas internas ainda
+# consultam o Hugging Face e uma rede instável (ou antivírus interceptando HTTPS) derruba a narração.
+if sys.argv[1:2] != ["--download"]:
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")
 from pathlib import Path
 import numpy as np
 import soundfile as sf
@@ -14,6 +19,19 @@ def load(force_cpu=False):
     use_cuda = not force_cpu and os.environ.get("SOCIAL_SOUND_OMNIVOICE_DEVICE", "auto").lower() != "cpu" and torch.cuda.is_available()
     device = "cuda:0" if use_cuda else "cpu"
     return OmniVoice.from_pretrained(MODEL, device_map=device, dtype=torch.float16 if use_cuda else torch.float32)
+
+def baixar(download, tentativas=5):
+    """Repete o download quando a conexão cai no meio; o que já foi baixado não é baixado de novo."""
+    for tentativa in range(1, tentativas + 1):
+        try:
+            return download()
+        except Exception as exc:  # noqa: BLE001
+            if tentativa == tentativas:
+                raise
+            espera = 10 * tentativa
+            print(f"Download interrompido ({exc}). Tentando de novo em {espera} s ({tentativa}/{tentativas - 1})...",
+                  file=sys.stderr, flush=True)
+            time.sleep(espera)
 
 def generate(model, item):
     args = {"text": item["text"], "language": "Portuguese", "num_step": 32, "speed": 1.0}
@@ -32,8 +50,8 @@ def main():
     if len(sys.argv) != 2:
         return 2
     if sys.argv[1] == "--download":
-        print(snapshot_download(repo_id=MODEL))
-        print(snapshot_download(repo_id=TOKENIZER))
+        print(baixar(lambda: snapshot_download(repo_id=MODEL)))
+        print(baixar(lambda: snapshot_download(repo_id=TOKENIZER)))
         return 0
     payload = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
     try:

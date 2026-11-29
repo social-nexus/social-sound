@@ -21,6 +21,8 @@ if [ -n "${SOCIAL_NEXUS_MODELS_DIR:-}" ]; then
   export TRANSFORMERS_CACHE="${SOCIAL_NEXUS_MODELS_DIR}/HuggingFace/hub"
   export TORCH_HOME="${SOCIAL_NEXUS_MODELS_DIR}/Torch"
   export SUPERTONIC_CACHE_DIR="${SOCIAL_NEXUS_MODELS_DIR}/Narradores/Supertonic3"
+  # pip downloads (PyTorch etc.) also go to the library.
+  export PIP_CACHE_DIR="${SOCIAL_NEXUS_MODELS_DIR}/Cache/pip"
 fi
 if [ -z "${SUPERTONIC_CACHE_DIR:-}" ]; then
   export SUPERTONIC_CACHE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/social-nexus/models/Narradores/Supertonic3"
