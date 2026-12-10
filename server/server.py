@@ -301,6 +301,17 @@ class AILocalSecurityMiddleware:
         await send({"type": "http.response.body", "body": body})
 
 
+def _conexao_fechada_pelo_navegador(record):
+    """No Windows, quando o navegador fecha uma conexão no meio (ex.: troca de página com um áudio
+    carregando), o asyncio escreve um traceback de ConnectionResetError. É inofensivo: some da janela."""
+    erro = record.exc_info[1] if record.exc_info else None
+    return not isinstance(erro, (ConnectionResetError, ConnectionAbortedError))
+
+
+import logging  # noqa: E402
+
+logging.getLogger("asyncio").addFilter(_conexao_fechada_pelo_navegador)
+
 app = FastAPI()
 app.add_middleware(AILocalSecurityMiddleware)
 app.add_middleware(CORSMiddleware, allow_origins=sorted(LOCAL_ORIGINS), allow_methods=["*"], allow_headers=["*"])
@@ -770,4 +781,7 @@ if WEB.is_dir():
 if __name__ == "__main__":
     import uvicorn
     print(f"Social Sound - servidor de voz em http://localhost:8000 (dispositivo: {_device})")
-    uvicorn.run(app, host="127.0.0.1", port=8000)
+    # Sem uma linha por pedido: a janela mostra só avisos, erros e o andamento da geração.
+    # Para depurar, defina SOCIAL_SOUND_ACCESS_LOG=1 antes de iniciar.
+    uvicorn.run(app, host="127.0.0.1", port=8000,
+                access_log=os.environ.get("SOCIAL_SOUND_ACCESS_LOG") == "1")

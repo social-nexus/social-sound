@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import re
+from urllib.parse import quote
 import queue
 import os
 import subprocess
@@ -122,6 +124,13 @@ class EnqueueRequest(BaseModel):
     mode: str = Field(default="auto", pattern="^(auto|clone|design)$")
     reference_audio: str = Field(default="", max_length=1000)
     reference_text: str = Field(default="", max_length=5000)
+    para_pause: float = Field(default=0.8, ge=0, le=5)
+    make_srt: bool = True
+    srt_chars: int = Field(default=42, ge=15, le=120)
+
+
+class RegenerateRequest(BaseModel):
+    text: str | None = Field(default=None, max_length=20000)
 
 
 def create_narration_router(*, lock, run, synth, ensure_preset, preset_by_id,
@@ -146,10 +155,51 @@ def create_narration_router(*, lock, run, synth, ensure_preset, preset_by_id,
     worker_stop = threading.Event()
     worker_thread = {"thread": None}
 
-    def job_paths(job_id: str):
-        folder = output_dir / job_id
+    def folder_name(job) -> str:
+        """Pasta da narração: "2026-12-09_14h30_Comedia" (narrações antigas usam o id)."""
+        return (job.get("settings") or {}).get("folder") or job["id"]
+
+    def job_paths(job_or_id):
+        job = db.get(job_or_id) if isinstance(job_or_id, str) else job_or_id
+        folder = output_dir / (folder_name(job) if job else job_or_id)
         folder.mkdir(parents=True, exist_ok=True)
         return folder
+
+    def full_audio_path(job) -> Path:
+        """Áudio completo com o mesmo nome da pasta; as narrações antigas continuam em completo.wav."""
+        name = (job.get("settings") or {}).get("folder")
+        return output_dir / folder_name(job) / (f"{name}.wav" if name else "completo.wav")
+
+    def voice_label(voice: str, engine: str) -> str:
+        kind, _, rest = voice.partition(":")
+        if rest.startswith("mine:"):
+            return rest[5:]
+        if kind == "mine":
+            return rest
+        if kind == "preset":
+            try:
+                return preset_by_id(rest)["label"]
+            except Exception:  # noqa: BLE001
+                return rest
+        if kind == "supertonic":
+            return f"Supertonic-{rest}"
+        names = {"omnivoice": "OmniVoice", "f5tts": "F5-TTS", "chatterbox": "Chatterbox"}
+        return names.get(engine, engine)
+
+    def new_folder_name(voice: str, engine: str) -> str:
+        label = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", voice_label(voice, engine))
+        label = re.sub(r"\s+", "-", label).strip(" .-")[:40] or engine
+        base = time.strftime("%Y-%m-%d_%Hh%M") + "_" + label
+        name, n = base, 2
+        while True:  # reserva a pasta já agora: duas narrações no mesmo minuto não dividem a pasta
+            try:
+                (output_dir / name).mkdir(parents=True)
+                return name
+            except FileExistsError:
+                name, n = f"{base}_{n}", n + 1
+
+    def url_for(job, filename: str) -> str:
+        return "/saidas/narracoes/" + quote(folder_name(job)) + "/" + quote(filename)
 
     def valid_audio_file(path: Path) -> bool:
         try:
@@ -205,7 +255,7 @@ def create_narration_router(*, lock, run, synth, ensure_preset, preset_by_id,
             raise RuntimeError("Supertonic 3 não está instalado. Feche o Social Sound e execute instalar-supertonic.bat.")
         _, _, voice = job["voice"].partition(":")
         segments = []
-        for segment_type, value in parse_text(job["parts"][part_index]["text"]):
+        for segment_type, value in parse_text(job["parts"][part_index]["text"], para_pause_of(job)):
             if segment_type == "pause":
                 segments.append({"type": "pause", "seconds": float(value)})
                 continue
@@ -295,7 +345,7 @@ def create_narration_router(*, lock, run, synth, ensure_preset, preset_by_id,
         elif mode == "design" and not instruction.strip():
             raise RuntimeError("Descreva a voz desejada para usar o modo de criação de voz.")
         segments = []
-        for segment_type, value in parse_text(job["parts"][part_index]["text"]):
+        for segment_type, value in parse_text(job["parts"][part_index]["text"], para_pause_of(job)):
             if segment_type == "pause":
                 segments.append({"type": "pause", "seconds": float(value)})
             else:
@@ -400,9 +450,12 @@ def create_narration_router(*, lock, run, synth, ensure_preset, preset_by_id,
         finally:
             request_file.unlink(missing_ok=True)
 
-    def external_segments(text: str):
+    def para_pause_of(job) -> float:
+        return float((job.get("settings") or {}).get("para_pause", 0.8))
+
+    def external_segments(text: str, para_pause: float = 0.8):
         segments = []
-        for segment_type, value in parse_text(text):
+        for segment_type, value in parse_text(text, para_pause):
             if segment_type == "pause":
                 segments.append({"type": "pause", "seconds": float(value)})
             else:
@@ -469,7 +522,7 @@ def create_narration_router(*, lock, run, synth, ensure_preset, preset_by_id,
             target = folder / f"parte_{index + 1:03d}.wav"
             db.update_part(job["id"], index, status="processing")
             pending.append({"index": index, "output": str(target),
-                            "segments": external_segments(part["text"])})
+                            "segments": external_segments(part["text"], para_pause_of(job))})
         if not pending:
             return
 
@@ -514,7 +567,7 @@ def create_narration_router(*, lock, run, synth, ensure_preset, preset_by_id,
         if not reference_text.strip():
             raise RuntimeError("Informe a transcrição do áudio de referência.")
         segments = []
-        for segment_type, value in parse_text(job["parts"][part_index]["text"]):
+        for segment_type, value in parse_text(job["parts"][part_index]["text"], para_pause_of(job)):
             if segment_type == "pause":
                 segments.append({"type": "pause", "seconds": float(value)})
             else:
@@ -543,10 +596,16 @@ def create_narration_router(*, lock, run, synth, ensure_preset, preset_by_id,
         if not job:
             return None
         item = dict(job)
-        item["audio_url"] = f"/saidas/narracoes/{job['id']}/completo.wav" if (output_dir / job["id"] / "completo.wav").exists() else None
+        full = full_audio_path(job)
+        item["folder"] = folder_name(job)
+        item["audio_url"] = url_for(job, full.name) if full.exists() else None
+        srt = full.with_suffix(".srt")
+        item["srt_url"] = url_for(job, srt.name) if srt.exists() else None
+        # Quantas versões novas esperam aprovação: a tela só busca os detalhes de quem tem alguma.
+        item["pending_candidates"] = len(db.list_candidates(job["id"]))
         for part in item["parts"]:
             path = part.get("audio_path")
-            part["audio_url"] = f"/saidas/narracoes/{job['id']}/{Path(path).name}" if path and Path(path).is_file() else None
+            part["audio_url"] = url_for(job, Path(path).name) if path and Path(path).is_file() else None
         return item
 
     def render_piece(job, part_index: int, destination: Path):
@@ -558,6 +617,19 @@ def create_narration_router(*, lock, run, synth, ensure_preset, preset_by_id,
             return
         if job.get("engine") == "f5tts":
             render_f5tts_piece(job, part_index, destination)
+            return
+        if job.get("engine") == "chatterbox":
+            settings = job.get("settings") or {}
+            base = {"mode": settings.get("mode", "auto"), "reference_audio": ""}
+            if base["mode"] == "clone":
+                candidate = Path(settings.get("reference_audio", "")).resolve()
+                if reference_dir.resolve() not in candidate.parents or not candidate.is_file():
+                    raise RuntimeError("O áudio de referência não foi encontrado na pasta segura do Social Sound.")
+                base["reference_audio"] = str(candidate)
+            segments = external_segments(job["parts"][part_index]["text"], para_pause_of(job))
+            run_engine_parts("chatterbox", base, [{"output": str(destination), "segments": segments}], destination.parent)
+            if not valid_audio_file(destination):
+                raise RuntimeError("Chatterbox terminou sem criar um arquivo WAV válido.")
             return
         if job.get("engine") != "voxcpm2":
             raise RuntimeError("Motor de narração não reconhecido.")
@@ -578,7 +650,7 @@ def create_narration_router(*, lock, run, synth, ensure_preset, preset_by_id,
                 raise RuntimeError("Tipo de voz inválido.")
             sample_rate = model.tts_model.sample_rate
             pieces = []
-            for segment_type, value in parse_text(job["parts"][part_index]["text"]):
+            for segment_type, value in parse_text(job["parts"][part_index]["text"], para_pause_of(job)):
                 if segment_type == "pause":
                     pieces.append(np.zeros(int(sample_rate * value), dtype=np.float32))
                     continue
@@ -626,6 +698,36 @@ def create_narration_router(*, lock, run, synth, ensure_preset, preset_by_id,
         finally:
             temp.unlink(missing_ok=True)
 
+    def write_srt(job, paths: list[Path], destination: Path):
+        """Legenda do áudio completo: cada parte é alinhada às pausas do próprio áudio (rápido, sem Whisper)
+        e deslocada pelo tempo das partes anteriores. Funciona igual para todos os motores."""
+        settings = job.get("settings") or {}
+        if not settings.get("make_srt", False):
+            return
+        from legenda import alinhar_rapido, blocos_de_fala, montar_srt, preparar_cues
+        max_chars = int(settings.get("srt_chars", 42))
+        cues, starts, ends, offset = [], [], [], 0.0
+        for part, path in zip(job["parts"], paths):
+            wav, sr = sf.read(str(path), dtype="float32", always_2d=False)
+            if wav.ndim > 1:
+                wav = wav.mean(axis=1)
+            text = "\n".join(v for k, v in parse_text(part["text"], 0.0) if k == "text" and v.strip())
+            part_cues = preparar_cues(text, max_chars)
+            if part_cues:
+                ini, fim, _info = alinhar_rapido(part_cues, blocos_de_fala(wav, sr))
+                cues += part_cues
+                starts += [offset + s for s in ini]
+                ends += [offset + e for e in fim]
+            offset += len(wav) / sr
+        if not cues:
+            return
+        temp = destination.with_name("." + destination.name + "." + uuid.uuid4().hex + ".tmp")
+        try:
+            temp.write_text(montar_srt(cues, starts, ends, offset), encoding="utf-8")
+            os.replace(temp, destination)
+        finally:
+            temp.unlink(missing_ok=True)
+
     def check_job_engine_available(job):
         engine_id = job.get("engine")
         with engine_uninstalling_guard:
@@ -652,7 +754,7 @@ def create_narration_router(*, lock, run, synth, ensure_preset, preset_by_id,
                 # Check both before waiting and after acquiring the shared inference
                 # lock. Uninstall may race a queued job between DB checks and lock.
                 check_job_engine_available(job)
-                folder = job_paths(job["id"])
+                folder = job_paths(job)
                 with inference_guard:
                     check_job_engine_available(job)
                     if job.get("engine") != "voxcpm2" and unload_engine is not None:
@@ -668,8 +770,13 @@ def create_narration_router(*, lock, run, synth, ensure_preset, preset_by_id,
                             render_piece(job, index, target)
                             db.update_part(job["id"], index, status="completed", audio_path=str(target))
                 current = db.get(job["id"])
-                merge_parts([Path(p["audio_path"]) for p in current["parts"]],
-                            folder / "completo.wav")
+                part_paths = [Path(p["audio_path"]) for p in current["parts"]]
+                full = full_audio_path(current)
+                merge_parts(part_paths, full)
+                try:
+                    write_srt(current, part_paths, full.with_suffix(".srt"))
+                except Exception as exc:  # a legenda nunca derruba uma narração pronta
+                    print(f"Legenda da narração {folder_name(current)} não foi gerada: {exc}", flush=True)
                 db.finish(job["id"])
             except Exception as exc:
                 try:
@@ -1084,6 +1191,8 @@ def create_narration_router(*, lock, run, synth, ensure_preset, preset_by_id,
                 raise HTTPException(409, "Este motor está sendo desinstalado. Aguarde antes de adicionar uma nova narração.")
             job = db.enqueue(payload.text, payload.voice, payload.engine, parts,
                              {"style": payload.style, "target_seconds": payload.target_seconds,
+                              "para_pause": payload.para_pause, "make_srt": payload.make_srt,
+                              "srt_chars": payload.srt_chars, "folder": new_folder_name(payload.voice, payload.engine),
                               "chars_per_minute": payload.chars_per_minute, "mode": payload.mode,
                               "reference_audio": payload.reference_audio, "reference_text": payload.reference_text})
         return public_job(job)
@@ -1101,7 +1210,7 @@ def create_narration_router(*, lock, run, synth, ensure_preset, preset_by_id,
             raise HTTPException(404, "Narração não encontrada.")
         items = []
         for candidate in db.list_candidates(job_id):
-            candidate["audio_url"] = f"/saidas/narracoes/{job_id}/{Path(candidate['audio_path']).name}"
+            candidate["audio_url"] = url_for(db.get(job_id), Path(candidate["audio_path"]).name)
             items.append(candidate)
         return {"candidates": items}
 
@@ -1132,7 +1241,12 @@ def create_narration_router(*, lock, run, synth, ensure_preset, preset_by_id,
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 
-    def _regenerate_part(job_id: str, part_index: int):
+    def _regenerate_part(job_id: str, part_index: int, new_text: str | None = None):
+        """Nova versão de uma parte. Com `new_text`, o texto só substitui o da parte se for aprovado."""
+        if new_text is not None:
+            new_text = new_text.replace("\r\n", "\n").strip()
+            if not new_text:
+                raise HTTPException(400, "O texto da parte não pode ficar vazio.")
         job = db.get(job_id)
         if not job:
             raise HTTPException(404, "Narração não encontrada.")
@@ -1142,7 +1256,7 @@ def create_narration_router(*, lock, run, synth, ensure_preset, preset_by_id,
             raise HTTPException(404, "Parte não encontrada.")
         if any(item["part_index"] == part_index for item in db.list_candidates(job_id)):
             raise HTTPException(409, "Esta parte já tem uma versão aguardando aprovação.")
-        candidate_path = job_paths(job_id) / f"candidata_{part_index + 1:03d}_{uuid.uuid4().hex[:8]}.wav"
+        candidate_path = job_paths(job) / f"candidata_{part_index + 1:03d}_{uuid.uuid4().hex[:8]}.wav"
         try:
             # Do not let a regeneration queued behind the inference lock undo
             # an uninstall by loading (or downloading) the engine again.
@@ -1163,10 +1277,16 @@ def create_narration_router(*, lock, run, synth, ensure_preset, preset_by_id,
                     raise HTTPException(409, "A narração não está mais concluída.")
                 if job.get("engine") != "voxcpm2" and unload_engine is not None:
                     unload_engine()
+                if new_text == job["parts"][part_index]["text"]:
+                    new_text = None
+                if new_text is not None:
+                    parts = [dict(part) for part in job["parts"]]
+                    parts[part_index]["text"] = new_text
+                    job = {**job, "parts": parts}
                 render_piece(job, part_index, candidate_path)
-                candidate_id = db.stage_candidate(job_id, part_index, str(candidate_path))
+                candidate_id = db.stage_candidate(job_id, part_index, str(candidate_path), new_text)
             return {"candidate_id": candidate_id, "part_index": part_index,
-                    "audio_url": f"/saidas/narracoes/{job_id}/{candidate_path.name}",
+                    "audio_url": url_for(job, candidate_path.name),
                     "status": "awaiting_approval"}
         except HTTPException:
             candidate_path.unlink(missing_ok=True)
@@ -1176,11 +1296,11 @@ def create_narration_router(*, lock, run, synth, ensure_preset, preset_by_id,
             raise HTTPException(500, f"Não foi possível regenerar a parte: {str(exc)[:400]}") from exc
 
     @router.post("/jobs/{job_id}/parts/{part_index}/regenerate")
-    def regenerate_part(job_id: str, part_index: int):
+    def regenerate_part(job_id: str, part_index: int, payload: RegenerateRequest | None = None):
         # Prevent concurrent requests from staging multiple pending candidates
         # for the same part while preserving approval concurrency separately.
         with candidate_guard:
-            return _regenerate_part(job_id, part_index)
+            return _regenerate_part(job_id, part_index, payload.text if payload else None)
 
     def _approve_candidate(candidate_id: str):
         candidate = db.candidate(candidate_id)
@@ -1191,7 +1311,8 @@ def create_narration_router(*, lock, run, synth, ensure_preset, preset_by_id,
             raise HTTPException(404, "Narração não encontrada.")
         paths = [Path(part["audio_path"]) for part in job["parts"]]
         paths[candidate["part_index"]] = Path(candidate["audio_path"])
-        full_path = job_paths(job["id"]) / "completo.wav"
+        job_paths(job)
+        full_path = full_audio_path(job)
         temp_full = full_path.with_name("completo_aprovacao.tmp.wav")
         backup_full = full_path.with_name(f".completo_rollback_{uuid.uuid4().hex}.wav")
         backup_created = False
@@ -1219,6 +1340,10 @@ def create_narration_router(*, lock, run, synth, ensure_preset, preset_by_id,
                     # Cleanup must not turn a completed approval into a reported failure.
                     pass
                 backup_created = False
+            try:
+                write_srt(approved, paths, full_path.with_suffix(".srt"))
+            except Exception as exc:  # a legenda nunca desfaz uma aprovação
+                print(f"Legenda da narração {folder_name(approved)} não foi refeita: {exc}", flush=True)
             return public_job(approved)
         except Exception as exc:
             temp_full.unlink(missing_ok=True)
@@ -1243,7 +1368,7 @@ def create_narration_router(*, lock, run, synth, ensure_preset, preset_by_id,
                 # Approval discards sibling candidates in SQLite; remove their files too.
                 job_folder = job_paths(candidate["job_id"]).resolve()
                 for sibling in siblings:
-                    if sibling["id"] == candidate_id:
+                    if sibling["id"] == candidate_id or sibling["part_index"] != candidate["part_index"]:
                         continue
                     try:
                         stale_path = Path(sibling["audio_path"]).resolve()

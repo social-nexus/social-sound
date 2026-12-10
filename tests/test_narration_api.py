@@ -1,3 +1,4 @@
+import re
 import sys
 import time
 import threading
@@ -31,7 +32,7 @@ def test_voxcpm_queue_generates_parts_and_requires_candidate_approval(tmp_path, 
         ensure_preset=lambda model, preset: tmp_path / "preset.wav",
         preset_by_id=lambda pid: {"id": pid},
         find_mine=lambda name: None,
-        parse_text=lambda text: [("text", text)],
+        parse_text=lambda text, pause=0.8: [("text", text)],
         split_sentences=lambda text: [text],
         tighten=lambda wav, sample_rate: wav,
         data_dir=tmp_path / "data",
@@ -124,7 +125,12 @@ def test_voxcpm_queue_generates_parts_and_requires_candidate_approval(tmp_path, 
     assert len(finished["parts"]) > 1
     original_path = finished["parts"][0]["audio_path"]
     assert Path(original_path).is_file()
-    assert Path(tmp_path / "audio" / job_id / "completo.wav").is_file()
+    # Pasta com data, hora e voz; o áudio completo tem o mesmo nome da pasta.
+    folder = finished["folder"]
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}_\d{2}h\d{2}_.+", folder), folder
+    job_dir = tmp_path / "audio" / folder
+    assert (job_dir / f"{folder}.wav").is_file()
+    assert finished["audio_url"].endswith(f"/{folder}.wav")
 
     regenerated = client.post(f"/api/narration/jobs/{job_id}/parts/0/regenerate")
     assert regenerated.status_code == 200
@@ -140,7 +146,7 @@ def test_voxcpm_queue_generates_parts_and_requires_candidate_approval(tmp_path, 
     # A failed final file replacement must not publish the candidate in SQLite
     # or damage the previously completed narration.
     import narration_api
-    full_audio = tmp_path / "audio" / job_id / "completo.wav"
+    full_audio = job_dir / f"{folder}.wav"
     original_full_audio = full_audio.read_bytes()
     original_replace = narration_api.os.replace
 
@@ -161,8 +167,8 @@ def test_voxcpm_queue_generates_parts_and_requires_candidate_approval(tmp_path, 
     # Simulate an older pending sibling from a concurrent/previous regen request.
     from narration_queue import NarrationQueue
     queue_db = NarrationQueue(tmp_path / "data" / "narration_queue.sqlite3")
-    sibling_path = Path(tmp_path / "audio" / job_id / "stale_sibling.wav")
-    sibling_path.write_bytes(Path(tmp_path / "audio" / job_id / candidate["audio_url"].split("/")[-1]).read_bytes())
+    sibling_path = Path(job_dir / "stale_sibling.wav")
+    sibling_path.write_bytes(Path(job_dir / candidate["audio_url"].split("/")[-1]).read_bytes())
     sibling_id = queue_db.stage_candidate(job_id, 0, str(sibling_path))
     approved = client.post(f"/api/narration/candidates/{candidate['candidate_id']}/approve")
     assert approved.status_code == 200
@@ -170,7 +176,7 @@ def test_voxcpm_queue_generates_parts_and_requires_candidate_approval(tmp_path, 
     assert not sibling_path.exists()
     assert approved.status_code == 200
     assert approved.json()["parts"][0]["audio_path"] != original_path
-    assert Path(tmp_path / "audio" / job_id / "completo.wav").is_file()
+    assert Path(job_dir / f"{folder}.wav").is_file()
 
     # A filesystem cleanup error after discard should not undo/report failure.
     second_candidate = client.post(f"/api/narration/jobs/{job_id}/parts/1/regenerate")
@@ -216,7 +222,7 @@ def test_f5tts_readiness_rejects_empty_and_partial_cache_artifacts(tmp_path, mon
         ensure_preset=lambda *args: tmp_path / "preset.wav",
         preset_by_id=lambda pid: {"id": pid},
         find_mine=lambda name: None,
-        parse_text=lambda text: [("text", text)],
+        parse_text=lambda text, pause=0.8: [("text", text)],
         split_sentences=lambda text: [text],
         tighten=lambda wav, sample_rate: wav,
         data_dir=tmp_path / "data",
@@ -287,7 +293,7 @@ def test_f5tts_job_reuses_one_worker_and_preserves_completed_parts_on_retry(tmp_
         ensure_preset=lambda *args: reference,
         preset_by_id=lambda pid: {"id": pid},
         find_mine=lambda name: None,
-        parse_text=lambda text: [("text", text)],
+        parse_text=lambda text, pause=0.8: [("text", text)],
         split_sentences=lambda text: [text],
         tighten=lambda wav, sample_rate: wav,
         data_dir=data_dir,
@@ -367,7 +373,7 @@ def test_omnivoice_catalog_uses_explicit_huggingface_hub_cache(tmp_path, monkeyp
         ensure_preset=lambda *args: tmp_path / "preset.wav",
         preset_by_id=lambda pid: {"id": pid},
         find_mine=lambda name: None,
-        parse_text=lambda text: [("text", text)],
+        parse_text=lambda text, pause=0.8: [("text", text)],
         split_sentences=lambda text: [text],
         tighten=lambda wav, sample_rate: wav,
         data_dir=tmp_path / "data",
@@ -402,7 +408,7 @@ def test_concurrent_regeneration_requests_only_create_one_pending_candidate(tmp_
         ensure_preset=lambda model, preset: tmp_path / "preset.wav",
         preset_by_id=lambda pid: {"id": pid},
         find_mine=lambda name: None,
-        parse_text=lambda text: [("text", text)],
+        parse_text=lambda text, pause=0.8: [("text", text)],
         split_sentences=lambda text: [text],
         tighten=lambda wav, sample_rate: wav,
         data_dir=tmp_path / "data",
@@ -615,7 +621,7 @@ def test_optional_engine_uninstall_removes_only_its_owned_files(tmp_path, monkey
         lock=threading.Lock(), run=lambda fn: fn(SimpleNamespace(tts_model=SimpleNamespace(sample_rate=24000))),
         synth=lambda *args, **kwargs: np.zeros(2400, dtype=np.float32),
         ensure_preset=lambda *args: tmp_path / "preset.wav", preset_by_id=lambda pid: {"id": pid},
-        find_mine=lambda name: None, parse_text=lambda text: [("text", text)],
+        find_mine=lambda name: None, parse_text=lambda text, pause=0.8: [("text", text)],
         split_sentences=lambda text: [text], tighten=lambda wav, sample_rate: wav,
         data_dir=tmp_path / "data", output_dir=tmp_path / "audio",
     ))
@@ -650,7 +656,7 @@ def test_optional_engine_uninstall_can_remove_only_selected_shared_hf_repositori
         lock=threading.Lock(), run=lambda fn: fn(SimpleNamespace(tts_model=SimpleNamespace(sample_rate=24000))),
         synth=lambda *args, **kwargs: np.zeros(2400, dtype=np.float32),
         ensure_preset=lambda *args: tmp_path / "preset.wav", preset_by_id=lambda pid: {"id": pid},
-        find_mine=lambda name: None, parse_text=lambda text: [("text", text)],
+        find_mine=lambda name: None, parse_text=lambda text, pause=0.8: [("text", text)],
         split_sentences=lambda text: [text], tighten=lambda wav, sample_rate: wav,
         data_dir=tmp_path / "data", output_dir=tmp_path / "audio",
     ))
@@ -672,7 +678,7 @@ def test_engine_installer_shutdown_handler_is_registered(tmp_path):
         ensure_preset=lambda *args: tmp_path / "preset.wav",
         preset_by_id=lambda pid: {"id": pid},
         find_mine=lambda name: None,
-        parse_text=lambda text: [("text", text)],
+        parse_text=lambda text, pause=0.8: [("text", text)],
         split_sentences=lambda text: [text],
         tighten=lambda wav, sample_rate: wav,
         data_dir=tmp_path / "data",
@@ -709,7 +715,7 @@ def test_supertonic_uninstall_preserves_custom_model_cache(tmp_path, monkeypatch
         ensure_preset=lambda *args: tmp_path / "preset.wav",
         preset_by_id=lambda pid: {"id": pid},
         find_mine=lambda name: None,
-        parse_text=lambda text: [("text", text)],
+        parse_text=lambda text, pause=0.8: [("text", text)],
         split_sentences=lambda text: [text],
         tighten=lambda wav, sample_rate: wav,
         data_dir=tmp_path / "data",
@@ -743,7 +749,7 @@ def test_voxcpm2_cleanup_unloads_model_and_removes_only_its_hf_cache(tmp_path, m
         ensure_preset=lambda *args: tmp_path / "preset.wav",
         preset_by_id=lambda pid: {"id": pid},
         find_mine=lambda name: None,
-        parse_text=lambda text: [("text", text)],
+        parse_text=lambda text, pause=0.8: [("text", text)],
         split_sentences=lambda text: [text],
         tighten=lambda wav, sample_rate: wav,
         data_dir=tmp_path / "data",
@@ -775,7 +781,7 @@ def test_voxcpm2_cleanup_preserves_shared_weights_when_not_confirmed(tmp_path, m
         ensure_preset=lambda *args: tmp_path / "preset.wav",
         preset_by_id=lambda pid: {"id": pid},
         find_mine=lambda name: None,
-        parse_text=lambda text: [("text", text)],
+        parse_text=lambda text, pause=0.8: [("text", text)],
         split_sentences=lambda text: [text],
         tighten=lambda wav, sample_rate: wav,
         data_dir=tmp_path / "data",
@@ -819,7 +825,7 @@ def test_omnivoice_readiness_rejects_partial_huggingface_snapshots(tmp_path, mon
         ensure_preset=lambda *args: tmp_path / "preset.wav",
         preset_by_id=lambda pid: {"id": pid},
         find_mine=lambda name: None,
-        parse_text=lambda text: [("text", text)],
+        parse_text=lambda text, pause=0.8: [("text", text)],
         split_sentences=lambda text: [text],
         tighten=lambda wav, sample_rate: wav,
         data_dir=tmp_path / "data",

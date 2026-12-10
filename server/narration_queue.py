@@ -30,21 +30,21 @@ def split_for_duration(text: str, target_seconds: int = 60,
 
     target_chars = max(1, round(chars_per_minute * target_seconds / 60))
     # Prefer full sentences; preserve punctuation and never split a word.
-    sentences = []
+    sentences = []  # (frase, índice do parágrafo)
     import re
-    for paragraph in re.split(r"\n\s*\n+", (text or "").strip()):
+    for index, paragraph in enumerate(re.split(r"\n+", (text or "").replace("\r", "").strip())):
         paragraph = " ".join(paragraph.split())
         if not paragraph:
             continue
         found = re.findall(r".+?(?:[.!?…]+(?:[”’\"')\]]*)?(?=\s|$)|$)", paragraph)
-        sentences.extend(s.strip() for s in found if s.strip())
+        sentences.extend((s.strip(), index) for s in found if s.strip())
     if not sentences:
-        sentences = [clean]
+        sentences = [(clean, 0)]
 
-    units: list[str] = []
-    for sentence in sentences:
+    units: list[tuple[str, int]] = []
+    for sentence, index in sentences:
         if len(sentence) <= target_chars:
-            units.append(sentence)
+            units.append((sentence, index))
             continue
         # A single unusually long sentence: split at word boundaries.
         words = sentence.split()
@@ -52,22 +52,24 @@ def split_for_duration(text: str, target_seconds: int = 60,
         for word in words:
             candidate = f"{part} {word}".strip()
             if part and len(candidate) > target_chars:
-                units.append(part)
+                units.append((part, index))
                 part = word
             else:
                 part = candidate
         if part:
-            units.append(part)
+            units.append((part, index))
 
     chunks: list[str] = []
-    current = ""
-    for unit in units:
-        candidate = f"{current} {unit}".strip()
+    current, current_index = "", None
+    for unit, index in units:
+        joiner = " " if index == current_index else "\n"
+        candidate = f"{current}{joiner}{unit}" if current else unit
         if current and len(candidate) > target_chars:
             chunks.append(current)
             current = unit
         else:
             current = candidate
+        current_index = index
     if current:
         chunks.append(current)
     return chunks
@@ -116,6 +118,9 @@ class NarrationQueue:
                 );
             """)
             columns = {row["name"] for row in db.execute("PRAGMA table_info(narration_jobs)")}
+            if "text" not in {row["name"] for row in db.execute("PRAGMA table_info(narration_candidates)")}:
+                # Texto editado de uma nova versão (vazio = mesmo texto da parte).
+                db.execute("ALTER TABLE narration_candidates ADD COLUMN text TEXT")
             if "started_at" not in columns:
                 db.execute("ALTER TABLE narration_jobs ADD COLUMN started_at TEXT")
             if "completed_at" not in columns:
@@ -165,7 +170,9 @@ class NarrationQueue:
     def list_jobs(self) -> list[dict]:
         with self._connect() as db:
             rows = db.execute(
-                "SELECT * FROM narration_jobs ORDER BY CASE WHEN status IN ('queued','processing') THEN 0 ELSE 1 END, queue_order, created_at, rowid"
+                # Na fila/em andamento primeiro, na ordem da fila; depois o histórico, da mais nova para a mais antiga.
+                "SELECT * FROM narration_jobs ORDER BY CASE WHEN status IN ('queued','processing') THEN 0 ELSE 1 END, "
+                "CASE WHEN status IN ('queued','processing') THEN queue_order END, created_at DESC, rowid DESC"
             ).fetchall()
         return [self._row_dict(row) for row in rows]
 
@@ -305,7 +312,7 @@ class NarrationQueue:
             ).fetchone()
         return bool(row["paused"]) if row else False
 
-    def stage_candidate(self, job_id: str, part_index: int, audio_path: str) -> str:
+    def stage_candidate(self, job_id: str, part_index: int, audio_path: str, text: str | None = None) -> str:
         job = self.get(job_id)
         if job is None:
             raise KeyError(job_id)
@@ -314,8 +321,8 @@ class NarrationQueue:
         candidate_id = str(uuid.uuid4())
         with self._connect() as db:
             db.execute(
-                "INSERT INTO narration_candidates(id,job_id,part_index,audio_path) VALUES(?,?,?,?)",
-                (candidate_id, job_id, part_index, audio_path)
+                "INSERT INTO narration_candidates(id,job_id,part_index,audio_path,text) VALUES(?,?,?,?,?)",
+                (candidate_id, job_id, part_index, audio_path, text)
             )
         return candidate_id
 
@@ -348,6 +355,8 @@ class NarrationQueue:
             parts = json.loads(job_row["parts_json"])
             parts[row["part_index"]]["audio_path"] = row["audio_path"]
             parts[row["part_index"]]["status"] = "approved"
+            if row["text"]:
+                parts[row["part_index"]]["text"] = row["text"]
             db.execute(
                 "UPDATE narration_jobs SET parts_json=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
                 (json.dumps(parts, ensure_ascii=False), row["job_id"])
