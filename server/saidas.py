@@ -5,6 +5,7 @@ Com a biblioteca Social Nexus configurada (docs/ARMAZENAMENTO.md):
         Narracao/   áudios e legendas da aba Narração
         Fila/       uma pasta por narração da Fila de Narrações
         Dialogo/    áudios e legendas da aba Diálogo
+        Limpos/     narrações limpas no Estúdio de Voz
 Sem biblioteca, cada aba continua usando a pasta de sempre.
 """
 from __future__ import annotations
@@ -40,6 +41,12 @@ def fila_dir(data_root: Path) -> Path:
 def dialogo_dir(base: Path) -> Path:
     shared = pasta_compartilhada()
     return shared / "Dialogo" if shared else Path(base) / "saidas"
+
+
+def limpos_dir(data_root: Path) -> Path:
+    """Narrações limpas no Estúdio de Voz."""
+    shared = pasta_compartilhada()
+    return shared / "Limpos" if shared else Path(data_root) / "limpos"
 
 
 def pasta_do_usuario(path: Path) -> bool:

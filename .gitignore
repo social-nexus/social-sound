@@ -30,3 +30,8 @@ desktop.ini
 # Logs e PIDs dos servidores (Linux/macOS)
 logs/
 .requirements-intel.txt
+
+# Programa em janela própria (gerado por desktop/compilar.bat; vai como anexo do release)
+desktop/target/
+desktop/gen/
+/Social Sound.exe

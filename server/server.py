@@ -526,7 +526,14 @@ def tighten(wav, sr, keep=0.15):
     if len(idx) == 0:
         return wav
     k = int(sr * keep)
-    return wav[max(0, idx[0] - k): min(len(wav), idx[-1] + k + 1)]
+    trecho = np.array(wav[max(0, idx[0] - k): min(len(wav), idx[-1] + k + 1)])
+    # Entrada e saída suaves: o corte seco na emenda com a pausa fazia um clique.
+    f = min(int(sr * 0.008), len(trecho) // 2)
+    if f > 1:
+        rampa = np.linspace(0.0, 1.0, f, dtype=trecho.dtype)
+        trecho[:f] *= rampa
+        trecho[-f:] *= rampa[::-1]
+    return trecho
 
 
 def make_cues(text, start, end, max_chars):
@@ -747,6 +754,28 @@ app.include_router(dialogo.criar_router(DIALOGO_CTX))
 NARRACAO_AUDIO_DIR = FILA_DIR
 NARRACAO_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
 PASTAS_ABRIVEIS.update(narracao=NARRACAO_DIR, fila=FILA_DIR, dialogo=SAIDAS)
+# Tradução para o espanhol, usada por todas as telas (?lang=es).
+app.mount("/idiomas", StaticFiles(directory=str(BASE / "idiomas")), name="idiomas")
+
+# Limpeza de uma narração pronta (Estúdio de Voz) e memória da placa de vídeo.
+import limpeza_audio  # noqa: E402
+import memoria_gpu  # noqa: E402
+
+LIMPOS_DIR = saidas.limpos_dir(SOCIAL_SOUND_DATA_ROOT)
+LIMPOS_DIR.mkdir(parents=True, exist_ok=True)
+PASTAS_ABRIVEIS["limpos"] = LIMPOS_DIR
+app.include_router(limpeza_audio.criar_router(LIMPOS_DIR, saidas.nome_arquivo, saidas.caminho_livre))
+app.mount("/saidas/limpos", StaticFiles(directory=str(LIMPOS_DIR)), name="limpos-audio")
+
+
+def _so_este_computador(request):
+    from ia_local import _guard_local_request
+    _guard_local_request(request)
+
+
+app.include_router(memoria_gpu.criar_router(
+    inference_lock=ENGINE_INFERENCE_LOCK, descarregar=unload_voxcpm2,
+    carregado=lambda: _model is not None, guardar=_so_este_computador))
 app.mount("/saidas/narracoes", StaticFiles(directory=str(NARRACAO_AUDIO_DIR)), name="narracoes-audio")
 app.mount("/saidas", StaticFiles(directory=str(SAIDAS)), name="saidas")
 DIALOGO_WEB = BASE / "dialogo_web"

@@ -138,6 +138,8 @@ class NarrationQueue:
                 )
             """)
             db.execute("INSERT OR IGNORE INTO narration_queue_control(id, paused) VALUES(1, 0)")
+            if "clean_memory" not in {row["name"] for row in db.execute("PRAGMA table_info(narration_queue_control)")}:
+                db.execute("ALTER TABLE narration_queue_control ADD COLUMN clean_memory INTEGER NOT NULL DEFAULT 1")
 
     def enqueue(self, text: str, voice: str, engine: str,
                 parts: list[str], settings: dict[str, Any] | None = None) -> dict:
@@ -304,6 +306,16 @@ class NarrationQueue:
                 "UPDATE narration_queue_control SET paused=? WHERE id=1",
                 (1 if paused else 0,)
             )
+
+    def set_clean_memory(self, enabled: bool) -> None:
+        with self._connect() as db:
+            db.execute("UPDATE narration_queue_control SET clean_memory=? WHERE id=1", (1 if enabled else 0,))
+
+    def cleans_memory(self) -> bool:
+        """Descarregar o motor da placa de vídeo depois de cada narração (ligado por padrão)."""
+        with self._connect() as db:
+            row = db.execute("SELECT clean_memory FROM narration_queue_control WHERE id=1").fetchone()
+        return bool(row["clean_memory"]) if row else True
 
     def is_paused(self) -> bool:
         with self._connect() as db:

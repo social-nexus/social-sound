@@ -43,7 +43,7 @@ def test_main_studio_language_selector_persists_and_translates_shell():
     assert '"Narration Queue"' in html
     assert '"AI Settings"' in html
     assert 'encodeURIComponent(APP_LANG)' in html
-    assert 'lang="en"' in html or 'document.documentElement.lang=APP_LANG==="en"?"en":"pt-BR"' in html
+    assert 'document.documentElement.lang=APP_LANG;' in html
 
 
 def test_script_humanization_page_supports_english_static_ui():

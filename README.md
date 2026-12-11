@@ -96,7 +96,8 @@ Detalhes técnicos e regras comuns às duas ferramentas: [docs/ARMAZENAMENTO.md]
 
 ## Uso diário (Windows)
 
-- **Ligar:** duplo clique em `iniciar.bat`. Abre uma janela própria (Edge, sem barra de endereço) com a navegação lateral. Uma janela preta fica minimizada (servidor local): **não feche**.
+- **Programa (recomendado):** duplo clique em `Social Sound.exe`, que fica na mesma pasta do `instalar.bat` (baixe-o nos anexos do [release](https://github.com/social-nexus/social-sound/releases)). Abre em janela própria, sem navegador e sem a janela do servidor; fechar a janela desliga tudo e libera a placa de vídeo. As mensagens do servidor ficam em `logs\servidor.log`. O `.exe` não substitui a instalação: rode o `instalar.bat` antes. Para compilá-lo a partir do código, use `desktop\compilar.bat` (precisa do Rust).
+- **Ligar pelo navegador:** duplo clique em `iniciar.bat`. Abre uma janela própria (Edge, sem barra de endereço) com a navegação lateral. Uma janela preta fica minimizada (servidor local): **não feche**.
 - **Desligar:** duplo clique em `parar.bat`. Fechar só a janela do programa **não** desliga os servidores nem libera a placa de vídeo.
 - **Atalhos:** `Ctrl+1` Roteiro · `Ctrl+2` Narração · `Ctrl+3` Diálogo · `Ctrl+4` Legendas · `Ctrl+5` IA Roteiros · `Ctrl+6` IA Prompts · `Ctrl+7` Fila de Narrações · `Ctrl+8` Motores de Voz · `Ctrl+9` Configurações de IA.
 - Feche o ComfyUI (ou outro programa que use a placa) antes de ligar.
@@ -133,6 +134,12 @@ O `instalar.bat` baixa o modelo de acentos [Mark](https://huggingface.co/Mytholo
 - **Pausar fila** impede o início do próximo trabalho, mas deixa a narração atual terminar com segurança; **Continuar fila** libera os próximos.
 - Cada parte é salva separadamente e o sistema monta também o áudio completo. A fila e o histórico ficam salvos no computador, e os arquivos de áudio ficam na pasta de dados do usuário, fora da instalação do programa.
 - Para corrigir uma parte, use **Regenerar esta parte**. A nova versão fica separada para ouvir; só substitui a parte e reconstrói o áudio completo depois de clicar em **Aprovar e substituir**. Se descartar, o áudio anterior permanece.
+
+A Fila também pode **limpar a memória da placa de vídeo** depois de cada narração (ligado por padrão) e avisa quando outros programas estão ocupando a placa.
+
+### Estúdio de Voz: limpar uma narração
+
+Em **Estúdio de Voz → Limpar uma narração pronta**, escolha uma narração da Fila ou um arquivo. A limpeza tira chiado, zumbido e estalos e nivela o volume, sem baixar modelos e na qualidade original; o resultado vai para `NARRACOES\Limpos` e o original não muda. Palavras omitidas ou mal pronunciadas não têm conserto aqui: refaça a parte na Fila.
 
 ### Diálogo
 - Escreva uma fala por linha no formato `Nome: fala`. Linhas sem nome usam a voz do Narrador.

@@ -742,6 +742,18 @@ def create_narration_router(*, lock, run, synth, ensure_preset, preset_by_id,
         if engine_id == "chatterbox" and not chatterbox_ready():
             raise RuntimeError("Chatterbox não está instalado ou está incompleto.")
 
+    def clean_memory_between_jobs(job):
+        """A próxima narração começa com a placa de vídeo vazia. Custa recarregar o modelo, mas evita que
+        a memória vá se enchendo até o Windows passar parte do trabalho para a RAM comum."""
+        if unload_engine is None or job.get("engine") != "voxcpm2":
+            return  # os outros motores rodam em outro processo, que já terminou
+        try:
+            if db.cleans_memory():
+                with inference_guard:
+                    unload_engine()
+        except Exception as exc:  # limpeza nunca derruba a fila
+            print(f"Não foi possível limpar a memória depois da narração: {exc}", flush=True)
+
     def worker_loop():
         # Shutdown stops the worker from claiming new jobs; an active job is
         # allowed to finish and remains recoverable if the shutdown wait expires.
@@ -783,6 +795,8 @@ def create_narration_router(*, lock, run, synth, ensure_preset, preset_by_id,
                     db.finish(job["id"], error=str(exc)[:1000])
                 except Exception:
                     pass
+            finally:
+                clean_memory_between_jobs(job)
 
     def start_worker():
         nonlocal worker_started
@@ -1084,7 +1098,13 @@ def create_narration_router(*, lock, run, synth, ensure_preset, preset_by_id,
 
     @router.get("/queue/status")
     def queue_status():
-        return {"paused": db.is_paused(), "pause_behavior": "after_current_job"}
+        return {"paused": db.is_paused(), "pause_behavior": "after_current_job",
+                "clean_memory": db.cleans_memory()}
+
+    @router.post("/queue/clean-memory")
+    def set_clean_memory(payload: dict):
+        db.set_clean_memory(payload.get("enabled") is True)
+        return {"clean_memory": db.cleans_memory()}
 
     @router.post("/queue/pause")
     def pause_queue():
